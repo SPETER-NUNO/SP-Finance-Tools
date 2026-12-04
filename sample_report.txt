@@ -1,0 +1,19 @@
+Consolidated 36 branch sheet(s) + SUMMARY.
+
+NEW BRANCHES DETECTED (not in branches.csv, placed after known branches, oldest to newest) (2)
+  - J038 (sheet "imara" in part1.xlsx) - add it to branches.csv with its proper name
+  - J039 (sheet "jazaribu" in part1.xlsx) - add it to branches.csv with its proper name
+
+UNIDENTIFIED SHEETS (no valid short code in B2; placed after new branches) (1)
+  - "umoja" in part1.xlsx: cell B2 holds 'oops', which is not a short code
+
+BRANCHES IN branches.csv WITH NO SHEET IN THIS UPLOAD (6)
+  - J014 - Banana
+  - J020 - Juja Entry
+  - J025 - Evergreen
+  - J033 - Umoja
+  - J037 - Njiru
+  - WH01N - New Chui Warehouse
+
+SHEETS WHERE H6 IS EMPTY (SUMMARY shows blank) (1)
+  - Chui - Warehouse: H6 is empty
