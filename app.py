@@ -4,7 +4,7 @@ import streamlit as st
 import consolidate as C
 
 st.set_page_config(page_title="Branch Consolidator", page_icon="📒")
-st.title("Branch workbook consolidator")
+st.title("Mpesa Statement consolidator")
 
 with st.sidebar:
     st.header("Settings")
