@@ -13,6 +13,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
+# ---------------- CONTACT DETAILS (UPDATE BEFORE DEPLOYING) ----------------
 CONTACT_PHONE = "+254700000000"
 CONTACT_WHATSAPP = "254700000000"
 CONTACT_EMAIL = "finance@example.com"
@@ -58,6 +59,10 @@ def get_default_file(attr_name: str, fallback_names: tuple[str, ...]) -> Path:
 
 if "active_tool" not in st.session_state:
     st.session_state.active_tool = None
+if "mpesa_result" not in st.session_state:
+    st.session_state.mpesa_result = None
+if "sales_result" not in st.session_state:
+    st.session_state.sales_result = None
 
 load_css()
 
@@ -85,6 +90,9 @@ BENEFITS_CURVES_SVG = """
 </svg>
 """
 
+# =====================================================================
+# FRONT PAGE (COMPLETELY REMOVED ONCE A TOOL IS CLICKED)
+# =====================================================================
 if st.session_state.active_tool is None:
     st.markdown(
         '<div class="ssp-topbar"><div>Welcome to SSP Finance Tools</div>'
@@ -177,6 +185,9 @@ if st.session_state.active_tool is None:
             unsafe_allow_html=True,
         )
 
+# =====================================================================
+# ACTIVE TOOL WORKSPACE (ONLY THIS VIEW RENDERS WHEN A TOOL IS ACTIVE)
+# =====================================================================
 else:
     st.markdown(
         '<div class="ssp-topbar"><div>SSP Finance Tools</div>'
@@ -209,14 +220,45 @@ else:
             key="mpesa_file_up",
         )
 
-        if mpesa_upload and st.button("Consolidate M-Pesa", type="primary", key="btn_consolidate_mpesa"):
+        act1, act2, _ = st.columns([1.5, 2.2, 2.3])
+        with act1:
+            run_mpesa = st.button(
+                "Consolidate M-Pesa",
+                type="primary",
+                key="btn_consolidate_mpesa",
+                disabled=mpesa_upload is None,
+                use_container_width=True,
+            )
+
+        if run_mpesa and mpesa_upload:
             csv_bytes = csv_up.getvalue() if csv_up else read_disk_bytes(C.DEFAULT_CSV)
             branches = cached_branches(csv_bytes)
             with st.spinner("Consolidating M-Pesa statements..."):
                 xlsx, new_csv, rep = C.consolidate(
                     mpesa_upload.name, mpesa_upload.getvalue(), branches, id_cell, value_cell, value_label
                 )
-            stem = os.path.splitext(mpesa_upload.name)[0]
+            st.session_state.mpesa_result = {
+                "stem": os.path.splitext(mpesa_upload.name)[0],
+                "xlsx": xlsx,
+                "new_csv": new_csv,
+                "rep": rep,
+            }
+
+        mres = st.session_state.mpesa_result
+        with act2:
+            if mres is not None:
+                st.download_button(
+                    "Download consolidated workbook",
+                    mres["xlsx"],
+                    f"Consolidated_{mres['stem']}.xlsx",
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    key="dl_mpesa_workbook",
+                    use_container_width=True,
+                )
+
+        if mres is not None:
+            rep = mres["rep"]
+            new_csv = mres["new_csv"]
             st.subheader("Statement period")
             (st.warning if rep["period_mismatch"] or rep["period_unknown"] else st.info)(rep["period_text"])
             for line in rep["period_mismatch"]:
@@ -230,10 +272,6 @@ else:
             (st.warning if attention else st.success)(
                 f"Done: {rep['total_sheets']} sheets + SUMMARY."
                 + (" Please review the notices below." if attention else "")
-            )
-            st.download_button(
-                "Download consolidated workbook", xlsx, f"Consolidated_{stem}.xlsx",
-                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", key="dl_mpesa_workbook",
             )
             if rep["new_branches"] or rep["matched_by_holder"]:
                 st.download_button(
@@ -260,7 +298,17 @@ else:
             key="sales_raw_upload",
         )
 
-        if sales_upload and st.button("Generate Branch Sales Report", type="primary", key="btn_generate_sales"):
+        s_act1, s_act2, _ = st.columns([1.8, 2.2, 2.0])
+        with s_act1:
+            run_sales = st.button(
+                "Generate Branch Sales Report",
+                type="primary",
+                key="btn_generate_sales",
+                disabled=sales_upload is None,
+                use_container_width=True,
+            )
+
+        if run_sales and sales_upload:
             try:
                 default_store = get_default_file("DEFAULT_STORE_LIST", ("Store List (3).xlsx", "Store List.xlsx"))
                 default_tpl = get_default_file("DEFAULT_TEMPLATE", ("DECEMBER 2026 BRANCH SALES.xlsx", "BRANCH SALES.xlsx"))
@@ -273,26 +321,41 @@ else:
                         sales_upload.name, sales_upload.getvalue(), store_map, tpl_bytes, include_template_tab=include_tpl
                     )
 
-                st.success(f"Done: {len(srep['dates'])} date sheet(s) generated ({', '.join(srep['dates'])}).")
-                if srep.get("duplicate_stores"):
-                    has_diff = any("DIFFERENT" in item for item in srep["duplicate_stores"])
-                    box = st.warning if has_diff else st.info
-                    box(
-                        "Duplicate store entries detected (only one sheet's values were used):\n- "
-                        + "\n- ".join(srep["duplicate_stores"])
-                    )
-                if srep["unmapped_codes"]:
-                    st.warning(
-                        "Unmapped POS codes with non-zero totals (not included): "
-                        + ", ".join(sorted(srep["unmapped_codes"]))
-                    )
-                for err in srep["unreadable"]:
-                    st.error(err)
-
-                out_filename = f"BRANCH_SALES_REPORT_{datetime.now().strftime('%Y%m%d')}.xlsx"
-                st.download_button(
-                    "Download Branch Sales Report", sales_xlsx, out_filename,
-                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", key="dl_sales_workbook",
-                )
+                st.session_state.sales_result = {
+                    "xlsx": sales_xlsx,
+                    "srep": srep,
+                    "filename": f"BRANCH_SALES_REPORT_{datetime.now().strftime('%Y%m%d')}.xlsx",
+                }
             except Exception as e:
+                st.session_state.sales_result = None
                 st.error(f"Error generating report: {e}")
+
+        sres = st.session_state.sales_result
+        with s_act2:
+            if sres is not None:
+                st.download_button(
+                    "Download Branch Sales Report",
+                    sres["xlsx"],
+                    sres["filename"],
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    key="dl_sales_workbook",
+                    use_container_width=True,
+                )
+
+        if sres is not None:
+            srep = sres["srep"]
+            st.success(f"Done: {len(srep['dates'])} date sheet(s) generated ({', '.join(srep['dates'])}).")
+            if srep.get("duplicate_stores"):
+                has_diff = any("DIFFERENT" in item for item in srep["duplicate_stores"])
+                box = st.warning if has_diff else st.info
+                box(
+                    "Duplicate store entries detected (only one sheet's values were used):\n- "
+                    + "\n- ".join(srep["duplicate_stores"])
+                )
+            if srep["unmapped_codes"]:
+                st.warning(
+                    "Unmapped POS codes with non-zero totals (not included): "
+                    + ", ".join(sorted(srep["unmapped_codes"]))
+                )
+            for err in srep["unreadable"]:
+                st.error(err)
