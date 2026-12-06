@@ -1,40 +1,38 @@
-Short code,Sheet name
-J001,Mesora
-J002,Kayole-Mihango
-J003,Utawala
-J004,Pipeline
-J005,Langata
-J006,Epren Square
-J007,Donholm
-J008,Karen End
-J009,Greatwall
-J010,Mirema
-J011,Sunton
-J012,Gikambura
-J013,Rongai
-J014,Banana
-J015,Kirawa Road
-J016,87 Mall
-J017,Kasuku Centre
-J018,Katani
-J019,Muthiga
-J020,Juja Entry
-J021,Juja Farm
-J022,Ngara
-J023,Nyayo Estate
-J024,Manyanja
-J025,Evergreen
-J026,Utawala Lilys
-J027,Bahati
-J028,Thindigua
-J029,Madaraka
-J030,Mac 5 Langata Hub
-J031,OJ-Northern Bypass
-J032,Greatwall Mall
-J033,Umoja
-J034,Kangemi
-J035,Kariobangi
-J036,Chokaa 2
-J037,Njiru
-WH01,Chui - Warehouse
-WH01N,New Chui Warehouse
+Short code,Sheet name,Till number (B2),Account holder,"Status (blank = active, Inactive)"
+J001,Mesora,,Jaza - Mesora,
+J002,Kayole-Mihango,6710176,Jaza - Kayole Mihang'o,
+J003,Utawala,6847825,JAZA - UTAWALA,
+J004,Pipeline,6830378,JAZA - PIPELINE,
+J005,Langata,6812090,JAZA - LANGATA,
+J006,Epren Square,5065390,JAZA - EPREN SQUARE,
+J007,Donholm,6816437,JAZA NEW DONHOLM,
+J008,Karen End,6739987,JAZA - KAREN END,
+J009,Greatwall,6655526,JAZA GREATWALL,
+J010,Mirema,6623994,Jaza Mirema,
+J011,Sunton,5467260,JAZA - SUNTON,
+J012,Gikambura,5495806,JAZA - GIKAMBURA,
+J013,Rongai,5495808,JAZA - RONGAI,
+J014,Banana,,,Inactive
+J015,Kirawa Road,6623995,JAZA - Kirawa Road,
+J016,87 Mall,6624014,JAZA- 87 Mall,
+J017,Kasuku Centre,5549234,JAZA Kasuku centre,
+J018,Katani,5594672,JAZA - KATANI,
+J019,Muthiga,5595282,JAZA - MUTHIGA,
+J020,Juja Entry,,,
+J021,Juja Farm,5687140,Jaza - Juja Farm,
+J022,Ngara,5687136,JAZA - Ngara,
+J023,Nyayo Estate,5687142,Jaza - Nyayo Estate,
+J024,Manyanja,4564049,Jaza - Manyanja,
+J025,Evergreen,,,
+J026,Utawala Lilys,4564053,Jaza - Utawala Lillys,
+J027,Bahati,4564055,JAZA BAHATI,
+J028,Thindigua,4564047,Jaza - Thindigua,
+J029,Madaraka,4566585,Jaza Madaraka,
+J030,Mac 5 Langata Hub,4566583,JAZA-MAC 5 LANGATA HUB,
+J031,OJ-Northern Bypass,4569663,JAZA-OJ NORTHERN BYPASS,
+J032,Greatwall Mall,4566581,Jaza Greatwall Mall,
+J033,Umoja,5687138,Jaza–Umoja,
+J034,Kangemi,5010084,JAZA - Kangemi,
+J035,Kariobangi,4564051,Jaza - Kariobangi,
+J036,Chokaa 2,,,
+J037,Njiru,1473781,Jaza - Njiru,
