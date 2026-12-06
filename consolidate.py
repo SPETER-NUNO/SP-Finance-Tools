@@ -755,4 +755,92 @@ def consolidate(upload_name, upload_bytes, branches, id_cell=ID_CELL, value_cell
                     put(dws, 8, col, f"={clet}6+{clet}7", nf=NUM)
                 else:
                     put(dws, 6, col, None, nf=NUM)
-                    put(d
+                    put(dws, 7, col, None, nf=NUM)
+                    put(dws, 8, col, None, nf=NUM)
+
+            put(dws, 3, tc, "TOTALS", grey, box, align=mid)
+            put(dws, 4, tc, f"=SUM({L(first)}4:{L(lastc)}4)", totfill, box, nf=NUM)
+            put(dws, 6, tc, f"=SUM({L(first)}6:{L(lastc)}6)", totfill, box, nf=NUM)
+            put(dws, 7, tc, f"=SUM({L(first)}7:{L(lastc)}7)", totfill, box, nf=NUM)
+            put(dws, 8, tc, f"=SUM({L(first)}8:{L(lastc)}8)", totfill, box, nf=NUM)
+
+            dws.column_dimensions["A"].width = 38
+            for n, r in enumerate(cols):
+                dws.column_dimensions[L(first + n)].width = max(14, min(len(str(r["name"])) + 3, 26))
+            dws.column_dimensions[L(tc)].width = 16
+
+    out.calculation.fullCalcOnLoad = True
+
+    buf = io.BytesIO()
+    out.save(buf)
+
+    # updated CSV: existing rows (blanks filled in where learned) + any new IDs appended (oldest -> newest)
+    sio = io.StringIO()
+    w = csv.writer(sio, lineterminator="\n")
+    w.writerow(["Short code", "Sheet name", f"Till number ({id_cell})", "Account holder", "Status (blank = active, Inactive)"])
+    for i, (code, name, till, holder, inactive) in enumerate(branches):
+        w.writerow([code, name, till or fill_till.get(i, ""), holder or fill_holder.get(i, ""), "Inactive" if inactive else ""])
+    for s in new:
+        w.writerow(["", s.get("alias_name") or s["holder"] or s["id"], s["id"], s["holder"], ""])
+    return buf.getvalue(), sio.getvalue(), report
+
+
+def format_report(rep, id_cell=ID_CELL, value_cell=VALUE_CELL):
+    L = [f"STATEMENT PERIOD: {rep['period_text']}", ""]
+    L += [f"Consolidated {rep['total_sheets']} branch sheet(s) + {SUMMARY_NAME}.", ""]
+    if rep.get("daily_dates"):
+        L += [f"Daily Paid-In sheets generated ({len(rep['daily_dates'])}): {', '.join(rep['daily_dates'])}", ""]
+
+    def block(title, items):
+        if items:
+            L.append(f"{title} ({len(items)})")
+            L.extend("  - " + i for i in items)
+            L.append("")
+
+    block("STATEMENTS WITH A DIFFERENT PERIOD - check these", rep["period_mismatch"])
+    block("STATEMENTS WITH NO READABLE PERIOD", rep["period_unknown"])
+    block("NEW BRANCHES DETECTED - not in branches.csv. Placed after the known branches, oldest to newest. "
+          "Fill in their Short code / Sheet name in branches_updated.csv", rep["new_branches"])
+    block("MATCHED BY ACCOUNT HOLDER (till number was not in branches.csv)", rep["matched_by_holder"])
+    block("ALIASED BRANCHES", rep["renamed"])
+    block(f"UNIDENTIFIED SHEETS (no valid ID in {id_cell}; placed after new branches)", rep["unidentified"])
+    block("UNREADABLE FILES (not included)", rep["unreadable"])
+    block("DUPLICATES (ignored)", rep["duplicates"])
+    block("INACTIVE BRANCHES WITH A STATEMENT UPLOADED - update their Status in branches.csv", rep["inactive_with_statement"])
+    block("VALUE LABEL NOT FOUND (fell back to the fixed cell)", rep["label_missing"])
+    block("SHEETS WHERE THE SUMMARY VALUE CELL IS EMPTY (SUMMARY shows blank)", rep["empty_value"])
+    block("STATEMENT NOT YET UPLOADED (branch is in branches.csv)", rep["missing"])
+    block("INACTIVE BRANCHES (blank sheet kept)", rep["inactive"])
+    block("IGNORED SHEETS", rep["skipped"])
+    if not (rep["period_mismatch"] or rep["new_branches"] or rep["unidentified"] or rep["duplicates"]
+            or rep["unreadable"] or rep["label_missing"] or rep["period_unknown"]):
+        L.append("No new, unrecognised or mismatched statements.")
+    return "\n".join(L).rstrip() + "\n"
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("upload", help=".zip of workbooks (.xlsx/.xls), or a single workbook")
+    ap.add_argument("--branches", default=DEFAULT_CSV)
+    ap.add_argument("--id-cell", default=ID_CELL)
+    ap.add_argument("--value-cell", default=VALUE_CELL, help="fixed cell, used when the label is blank or not found")
+    ap.add_argument("--value-label", default=VALUE_LABEL, help='label to look for, e.g. "Total Paid In:" (blank = always use --value-cell)')
+    ap.add_argument("--out-dir", default=".")
+    a = ap.parse_args()
+    with open(a.upload, "rb") as f:
+        data = f.read()
+    xlsx, new_csv, rep = consolidate(os.path.basename(a.upload), data, load_branches(a.branches),
+                                     a.id_cell.upper(), a.value_cell.upper(), a.value_label)
+    stem = os.path.splitext(os.path.basename(a.upload))[0]
+    os.makedirs(a.out_dir, exist_ok=True)
+    p = os.path.join(a.out_dir, f"Consolidated_{stem}.xlsx")
+    open(p, "wb").write(xlsx)
+    open(os.path.join(a.out_dir, "branches_updated.csv"), "w", encoding="utf-8").write(new_csv)
+    text = format_report(rep, a.id_cell.upper(), a.value_cell.upper())
+    open(os.path.join(a.out_dir, f"Consolidation_report_{stem}.txt"), "w", encoding="utf-8").write(text)
+    print(text)
+    print("Saved:", p)
+
+
+if __name__ == "__main__":
+    main()
