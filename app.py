@@ -14,10 +14,10 @@ st.set_page_config(
 )
 
 # ---------------- CONTACT DETAILS (UPDATE BEFORE DEPLOYING) ----------------
-CONTACT_PHONE = "+254700000000"
-CONTACT_WHATSAPP = "254700000000"
-CONTACT_EMAIL = "finance@example.com"
-CONTACT_LINKEDIN = "https://www.linkedin.com/in/your-profile"
+CONTACT_PHONE = "+254742279984"
+CONTACT_WHATSAPP = "254742279984"
+CONTACT_EMAIL = "simonpirato@gmail.com"
+CONTACT_LINKEDIN = "https://www.linkedin.com/in/simon pirato"
 CONTACT_STREAMLIT = "https://share.streamlit.io/user/speter-nuno"
 
 APP_DIR = Path(__file__).resolve().parent
