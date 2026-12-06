@@ -5,8 +5,8 @@ Takes a .zip (or a single .xlsx) containing branch sheets, identifies each sheet
 short code in ID_CELL, renames it using branches.csv, keeps the branch order of the CSV,
 and adds a SUMMARY sheet (pulling VALUE_CELL / VALUE_LABEL from every branch sheet).
 When statements span more than one day, also adds per-date sheets (DD.MM.YYYY) after SUMMARY
-summing Paid In (column F) for that date using timestamps in columns B and C, ordered
-branch-by-branch in the exact sequence of the SUMMARY sheet.
+summing Paid In (column F) for that date using timestamps in columns B and C, laid out
+horizontally branch-by-branch in the exact sequence of the SUMMARY sheet.
 
 Command line:
     python consolidate.py upload.zip                       (uses branches.csv beside this file)
@@ -55,12 +55,6 @@ def _hkey(text):
 def load_branches(csv_source):
     """
     Returns ordered list of (code, sheet_name, till, holder, inactive).
-      column 1  Short code       (e.g. J001)                      optional if till is given
-      column 2  Sheet name       (name the sheet will get)
-      column 3  Till number      (value found in cell B2)         optional
-      column 4  Account holder   (e.g. Jaza - Mesora)             optional; used to recognise a statement
-                                                                  whose till number is not in the CSV yet
-      column 5  Status           blank = active, "Inactive" = branch not trading: a blank sheet is kept
     """
     if isinstance(csv_source, bytes):
         text = csv_source.decode("utf-8-sig")
@@ -549,8 +543,8 @@ def consolidate(upload_name, upload_bytes, branches, id_cell=ID_CELL, value_cell
     tc = lastc + 1
     L = get_column_letter
 
-    def put(row, col, value=None, fill=None, border=None, color="000000", nf=None, bold=False, size=11, align=None):
-        c = sm.cell(row=row, column=col, value=value)
+    def put(ws_target, row, col, value=None, fill=None, border=None, color="000000", nf=None, bold=False, size=11, align=None):
+        c = ws_target.cell(row=row, column=col, value=value)
         c.font = Font(name=FN, size=size, color=color, bold=bold)
         if fill:
             c.fill = fill
@@ -580,17 +574,17 @@ def consolidate(upload_name, upload_bytes, branches, id_cell=ID_CELL, value_cell
         return "; ".join(out_parts)
 
     mid = Alignment(horizontal="center", vertical="center", wrap_text=True)
-    put(1, 1, f"Statement period: {report['period_text']}", dark, bold=True,
+    put(sm, 1, 1, f"Statement period: {report['period_text']}", dark, bold=True,
         align=Alignment(horizontal="left", vertical="center"))
     for col in range(2, tc + 1):
         sm.cell(row=1, column=col).fill = dark
     sm.merge_cells(start_row=1, start_column=1, end_row=1, end_column=tc)
     sm.row_dimensions[1].height = 28.5
 
-    put(2, 1, "STATEMENT PERIOD", bold=True, size=10)
-    put(3, 1, "BRANCH", grey, box, align=mid)
-    put(4, 1, "MPESA STATEMENT(Total Paid in)", None, box)
-    put(5, 1, "Note", None, box)
+    put(sm, 2, 1, "STATEMENT PERIOD", bold=True, size=10)
+    put(sm, 3, 1, "BRANCH", grey, box, align=mid)
+    put(sm, 4, 1, "MPESA STATEMENT(Total Paid in)", None, box)
+    put(sm, 5, 1, "Note", None, box)
     sm.row_dimensions[3].height = 36.5
 
     for n, r in enumerate(cols):
@@ -602,24 +596,24 @@ def consolidate(upload_name, upload_bytes, branches, id_cell=ID_CELL, value_cell
                 txt = f"{p[0]:%d/%m/%y}-{p[1]:%d/%m/%y}"
         else:
             txt = None
-        put(2, col, txt, color="595959" if r["per_ok"] else "FF0000", bold=not r["per_ok"], size=9,
+        put(sm, 2, col, txt, color="595959" if r["per_ok"] else "FF0000", bold=not r["per_ok"], size=9,
             align=Alignment(horizontal="center"))
-        h = put(3, col, r["name"], grey, box, align=mid)
+        h = put(sm, 3, col, r["name"], grey, box, align=mid)
         if r["sheet"]:
             q = r["sheet"].replace("'", "''")
             h.hyperlink = f"#'{q}'!A1"
             if r["vcell"]:
-                put(4, col, f"='{q}'!{r['vcell']}", nf=NUM)
-        put(5, col, short_note(r["note"]) or None, color="C00000")
+                put(sm, 4, col, f"='{q}'!{r['vcell']}", nf=NUM)
+        put(sm, 5, col, short_note(r["note"]) or None, color="C00000")
 
-    put(3, tc, "TOTALS", grey, box, align=mid)
-    put(4, tc, f"=SUM({L(first)}4:{L(lastc)}4)", totfill, box, nf=NUM)
+    put(sm, 3, tc, "TOTALS", grey, box, align=mid)
+    put(sm, 4, tc, f"=SUM({L(first)}4:{L(lastc)}4)", totfill, box, nf=NUM)
     sm.column_dimensions["A"].width = 30
     for n, r in enumerate(cols):
         sm.column_dimensions[L(first + n)].width = max(14, min(len(str(r["name"])) + 3, 26))
     sm.column_dimensions[L(tc)].width = 16
 
-    # ------------------------------------------------- MULTI-DAY PAID-IN SHEETS (AFTER SUMMARY)
+    # ------------------------------------------------- MULTI-DAY PAID-IN SHEETS (HORIZONTAL, LIKE SUMMARY)
     all_tx_dates = sorted({
         d
         for r in cols
@@ -632,45 +626,38 @@ def consolidate(upload_name, upload_bytes, branches, id_cell=ID_CELL, value_cell
             report["daily_dates"].append(day_title)
             dws = out.create_sheet(day_title)
 
-            dws.cell(row=1, column=1, value=f"Paid In Summary (Col F) — {d.strftime('%d %b %Y')}").font = Font(
-                name=FN, size=12, bold=True, color="000000"
-            )
-            dws.cell(row=2, column=1, value="BRANCH").font = Font(name=FN, size=10, bold=True)
-            dws.cell(row=2, column=1).fill = grey
-            dws.cell(row=2, column=1).border = box
+            put(dws, 1, 1, f"Statement date: {d.strftime('%d %b %Y')}", dark, bold=True,
+                align=Alignment(horizontal="left", vertical="center"))
+            for col in range(2, tc + 1):
+                dws.cell(row=1, column=col).fill = dark
+            dws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=tc)
+            dws.row_dimensions[1].height = 28.5
 
-            dws.cell(row=2, column=2, value="PAID IN").font = Font(name=FN, size=10, bold=True)
-            dws.cell(row=2, column=2).fill = grey
-            dws.cell(row=2, column=2).border = box
-            dws.cell(row=2, column=2).alignment = Alignment(horizontal="right", vertical="center")
+            put(dws, 2, 1, "STATEMENT DATE", bold=True, size=10)
+            put(dws, 3, 1, "BRANCH", grey, box, align=mid)
+            put(dws, 4, 1, "MPESA STATEMENT(Total Paid in)", None, box)
+            put(dws, 5, 1, "Note", None, box)
+            dws.row_dimensions[3].height = 36.5
 
-            cur_row = 3
-            for r in cols:
+            for n, r in enumerate(cols):
+                col = first + n
                 amt = round(float(r.get("daily_paid_in", {}).get(d, 0.0)), 2)
-                c_branch = dws.cell(row=cur_row, column=1, value=r["name"])
-                c_branch.font = Font(name=FN, size=10)
-                c_branch.border = box
+                put(dws, 2, col, d.strftime("%d/%m"), color="595959", size=9,
+                    align=Alignment(horizontal="center"))
+                h = put(dws, 3, col, r["name"], grey, box, align=mid)
+                if r["sheet"]:
+                    q = r["sheet"].replace("'", "''")
+                    h.hyperlink = f"#'{q}'!A1"
+                put(dws, 4, col, amt, nf=NUM)
+                put(dws, 5, col, short_note(r["note"]) or None, color="C00000")
 
-                c_val = dws.cell(row=cur_row, column=2, value=amt)
-                c_val.font = Font(name=FN, size=10)
-                c_val.border = box
-                c_val.number_format = NUM
-                cur_row += 1
-
-            end_data_row = cur_row - 1
-            c_tot_lbl = dws.cell(row=cur_row, column=1, value="TOTALS")
-            c_tot_lbl.font = Font(name=FN, size=10, bold=True)
-            c_tot_lbl.fill = totfill
-            c_tot_lbl.border = box
-
-            c_tot_val = dws.cell(row=cur_row, column=2, value=f"=SUM(B3:B{end_data_row})")
-            c_tot_val.font = Font(name=FN, size=10, bold=True)
-            c_tot_val.fill = totfill
-            c_tot_val.border = box
-            c_tot_val.number_format = NUM
+            put(dws, 3, tc, "TOTALS", grey, box, align=mid)
+            put(dws, 4, tc, f"=SUM({L(first)}4:{L(lastc)}4)", totfill, box, nf=NUM)
 
             dws.column_dimensions["A"].width = 30
-            dws.column_dimensions["B"].width = 18
+            for n, r in enumerate(cols):
+                dws.column_dimensions[L(first + n)].width = max(14, min(len(str(r["name"])) + 3, 26))
+            dws.column_dimensions[L(tc)].width = 16
 
     out.calculation.fullCalcOnLoad = True
 
