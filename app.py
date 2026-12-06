@@ -59,20 +59,19 @@ if "active_tool" not in st.session_state:
     st.session_state.active_tool = None
 
 st.markdown(
-    f"""
+    """
     <style>
-        .stApp, [data-testid="stAppViewContainer"] {{
+        .stApp, [data-testid="stAppViewContainer"] {
             background-color: #F8FAFC;
-            color: {NAVY};
-        }}
-        .block-container {{
+            color: #0F2942;
+        }
+        .block-container {
             padding-top: 2.5rem;
             padding-bottom: 2.2rem;
             max-width: 1220px;
-        }}
-        /* Top bar */
-        .ssp-topbar {{
-            background: linear-gradient(90deg, {NAVY} 0%, #153A5C 70%, {EMERALD} 100%);
+        }
+        .ssp-topbar {
+            background: linear-gradient(90deg, #0F2942 0%, #153A5C 70%, #0E7C66 100%);
             color: #FFFFFF;
             padding: 11px 18px;
             border-radius: 8px;
@@ -83,117 +82,29 @@ st.markdown(
             font-size: 0.95rem;
             margin-bottom: 14px;
             box-shadow: 0 2px 8px rgba(15, 41, 66, 0.08);
-        }}
-        .ssp-topbar-sub {{
+        }
+        .ssp-topbar-sub {
             font-weight: 400;
             font-size: 0.82rem;
             opacity: 0.92;
-        }}
-        /* Tool view banner */
-        .ssp-tool-banner {{
-            background: linear-gradient(120deg, {NAVY} 0%, #153A5C 65%, {EMERALD} 100%);
+        }
+        .ssp-tool-banner {
+            background: linear-gradient(120deg, #0F2942 0%, #153A5C 65%, #0E7C66 100%);
             color: #FFFFFF;
             border-radius: 10px;
             padding: 16px 20px;
             margin-bottom: 16px;
-            border-left: 6px solid {AMBER};
+            border-left: 6px solid #D9822B;
             box-shadow: 0 3px 10px rgba(15, 41, 66, 0.08);
-        }}
-        .ssp-tool-banner-title {{
+        }
+        .ssp-tool-banner-title {
             font-size: 1.35rem;
             font-weight: 800;
             margin: 0;
             line-height: 1.2;
-        }}
-        .ssp-tool-banner-sub {{
+        }
+        .ssp-tool-banner-sub {
             font-size: 0.86rem;
             opacity: 0.92;
             margin-top: 4px;
-        }}
-        /* Hero header row */
-        .ssp-brand-box {{
-            background: #FFFFFF;
-            border: 1px solid #E2E8F0;
-            border-left: 6px solid {NAVY};
-            border-radius: 10px;
-            padding: 16px 20px;
-            display: flex;
-            align-items: center;
-            gap: 14px;
-            box-shadow: 0 2px 8px rgba(15, 41, 66, 0.05);
-        }}
-        .ssp-brand-icon {{
-            width: 48px;
-            height: 48px;
-            border-radius: 12px;
-            background: linear-gradient(135deg, {NAVY}, {EMERALD});
-            color: #FFFFFF;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            font-size: 1.45rem;
-            flex-shrink: 0;
-        }}
-        .ssp-brand-title {{
-            color: {NAVY};
-            font-size: 1.5rem;
-            font-weight: 800;
-            letter-spacing: 0.4px;
-            margin: 0;
-            line-height: 1.15;
-        }}
-        .ssp-brand-tag {{
-            color: {EMERALD};
-            font-size: 0.85rem;
-            font-weight: 600;
-            margin-top: 3px;
-        }}
-        /* Benefits + theme curves card */
-        .ssp-benefits-card {{
-            background: #FFFFFF;
-            border: 1px solid #E2E8F0;
-            border-radius: 10px;
-            padding: 16px 18px;
-            margin-top: 12px;
-            box-shadow: 0 2px 8px rgba(15, 41, 66, 0.04);
-        }}
-        .ssp-benefits-title {{
-            color: {NAVY};
-            font-size: 1rem;
-            font-weight: 700;
-            margin-bottom: 8px;
-        }}
-        .ssp-benefit-list {{
-            margin: 0;
-            padding-left: 18px;
-            color: #1E293B;
-            font-size: 0.9rem;
-            line-height: 1.55;
-        }}
-        /* Tool card header with circular icon */
-        .ssp-tool-header {{
-            display: flex;
-            align-items: center;
-            gap: 10px;
-            margin-bottom: 8px;
-        }}
-        .ssp-tool-circle {{
-            width: 34px;
-            height: 34px;
-            border-radius: 50%;
-            background: {AMBER};
-            color: #FFFFFF;
-            display: inline-flex;
-            align-items: center;
-            justify-content: center;
-            font-weight: 700;
-            flex-shrink: 0;
-        }}
-        .ssp-tool-label {{
-            font-weight: 700;
-            color: {NAVY};
-            font-size: 1rem;
-        }}
-        /* File uploader & expander polish */
-        [data-testid="stFileUploader"] section {{
-            background-
+        }
