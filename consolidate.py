@@ -395,19 +395,19 @@ def consolidate(upload_name, upload_bytes, branches, id_cell=ID_CELL, value_cell
             note = "Marked INACTIVE in branches.csv but a statement was uploaded" if inactive else ""
             if inactive:
                 report["inactive_with_statement"].append(title)
-            plan.append((code, s["id"], title, s, note))
+            plan.append((code, s["id"], title, s, note, i))
         elif inactive:
-            plan.append((code, till, title, None, "INACTIVE - blank sheet, no statement expected"))
+            plan.append((code, till, title, None, "INACTIVE - blank sheet, no statement expected", i))
             report["inactive"].append(title)
         else:
             exp = f' (expected account holder: {holder})' if holder else ""
             report["missing"].append(f"{code or till} - {title}{exp}")
     for s in new:
-        plan.append(("", s["id"], s["holder"] or s["id"], s, "NEW - not in branches.csv"))
+        plan.append(("", s["id"], s["holder"] or s["id"], s, "NEW - not in branches.csv", None))
         report["new_branches"].append(f'{s["id"]} - {s["holder"] or "(no account holder)"}  [{s["label"]}]')
     for s in unidentified:
         title = s["src_sheet"] if s["n_in_file"] > 1 else os.path.splitext(s["src_file"])[0]
-        plan.append(("", "", title, s, "UNIDENTIFIED - " + s["why"]))
+        plan.append(("", "", title, s, "UNIDENTIFIED - " + s["why"], None))
         report["unidentified"].append(f'{s["label"]}: {s["why"]}')
 
     # ---- statement period check (statements that go into the workbook)
@@ -422,7 +422,8 @@ def consolidate(upload_name, upload_bytes, branches, id_cell=ID_CELL, value_cell
     out.remove(out.active)
     used = {SUMMARY_NAME.lower()}
     summary_rows = []
-    for code, ident, title, s, note in plan:
+    for code, ident, title, s, note, idx in plan:
+        shown = title
         title = _safe_title(title, used)
         ws = out.create_sheet(title)
         per, vcell = "", None
@@ -443,56 +444,95 @@ def consolidate(upload_name, upload_bytes, branches, id_cell=ID_CELL, value_cell
                 if major and s["period"] != major:
                     report["period_mismatch"].append(f'{title}: {per}  (others: {_fmt_period(major)})  [{s["label"]}]')
                     note = (note + "; " if note else "") + "PERIOD DIFFERS from the other statements"
-        summary_rows.append((code, title, ident, vcell, per, note))
+        summary_rows.append(dict(idx=idx, name=shown, sheet=title, vcell=vcell, period=s["period"] if s else None,
+                                 per_ok=(not s) or (not major) or s["period"] == major, note=note))
     report["total_sheets"] = len(plan)
 
     # ------------------------------------------------------------ SUMMARY (always last)
+    # Layout copied from the reconciliation template: branches across, same sequence as branches.csv.
+    #   row 1 BRANCH | row 2 MPESA SALES (typed by you) | row 3 MPESA STATEMENT (filled here) | row 4 VARIANCE
+    by_idx = {r["idx"]: r for r in summary_rows if r["idx"] is not None}
+    cols = []
+    for i, (code, name, till, holder, inactive) in enumerate(branches):
+        r = by_idx.get(i)
+        if r:
+            cols.append(r)
+        else:   # active branch with no statement in this upload: column kept, left blank
+            cols.append(dict(idx=i, name=name or holder or code or till, sheet=None, vcell=None, period=None,
+                             per_ok=True, note="No statement yet"))
+    cols += [r for r in summary_rows if r["idx"] is None]      # new / unidentified branches follow, oldest to newest
+
     sm = out.create_sheet(SUMMARY_NAME)
-    head_fill = PatternFill("solid", start_color="1F3864")
-    thin = Side(style="thin", color="BFBFBF")
-    value_head = value_label.strip().rstrip(":") if value_label else f"Value ({value_cell})"
-    headers = ["Short code", "Branch (sheet)", f"ID in {id_cell}", value_head, "Source cell", "Statement period", "Note"]
-    NC = len(headers)
-    for i, h in enumerate(headers, 1):
-        c = sm.cell(row=1, column=i, value=h)
-        c.font = Font(name=FONT, bold=True, color="FFFFFF")
-        c.fill = head_fill
-        c.alignment = Alignment(horizontal="center", vertical="center")
-    for r, (code, title, ident, vcell, per, note) in enumerate(summary_rows, 2):
-        q = title.replace("'", "''")
-        sm.cell(row=r, column=1, value=code or None)
-        link = sm.cell(row=r, column=2, value=title)
-        link.hyperlink = f"#'{q}'!A1"
-        link.font = Font(name=FONT, color="0563C1", underline="single")
-        sm.cell(row=r, column=3, value=ident or None)
-        if vcell:
-            v = sm.cell(row=r, column=4, value=f"=IF('{q}'!{vcell}=\"\",\"\",'{q}'!{vcell})")
-            v.number_format = "#,##0.00;(#,##0.00);-"
-        sm.cell(row=r, column=5, value=vcell)
-        sm.cell(row=r, column=6, value=per or None)
-        sm.cell(row=r, column=7, value=note or None)
-        for col in (1, 3, 4, 5, 6, 7):
-            red = (col == 7 and note) or (col == 6 and "DIFFERS" in note)
-            sm.cell(row=r, column=col).font = Font(name=FONT, color="C00000" if red else "000000")
-        for col in range(1, NC + 1):
-            sm.cell(row=r, column=col).border = Border(bottom=thin)
-        if note:
-            fill = "EDEDED" if note.startswith("INACTIVE") else "FFF2CC"
-            for col in range(1, NC + 1):
-                sm.cell(row=r, column=col).fill = PatternFill("solid", start_color=fill)
-    last = len(summary_rows) + 1
-    t = last + 1
-    sm.cell(row=t, column=2, value="TOTAL").font = Font(name=FONT, bold=True)
-    tot = sm.cell(row=t, column=4, value=f"=SUM(D2:D{last})" if summary_rows else 0)
-    tot.font = Font(name=FONT, bold=True)
-    tot.number_format = "#,##0.00;(#,##0.00);-"
-    for col in range(1, NC + 1):
-        sm.cell(row=t, column=col).border = Border(top=Side(style="medium"))
-    sm.cell(row=t + 2, column=2, value="Statement period").font = Font(name=FONT, bold=True)
-    sm.cell(row=t + 2, column=3, value=report["period_text"]).font = Font(name=FONT)
-    for col, w in zip("ABCDEFG", (12, 34, 14, 18, 12, 26, 52)):
-        sm.column_dimensions[col].width = w
-    sm.freeze_panes = "A2"
+    FN = "Aptos Narrow"
+    grey = PatternFill("solid", start_color="F2F2F2")
+    thin = Side(style="thin")
+    box = Border(left=thin, right=thin, top=thin, bottom=thin)
+    NUM = "#,##0.00;(#,##0.00);-"
+    first, lastc = 2, 1 + len(cols)
+    tc = lastc + 1                                   # TOTALS column
+    L = get_column_letter
+
+    def put(row, col, value=None, fill=None, border=None, red=False, nf=None, bold=False):
+        c = sm.cell(row=row, column=col, value=value)
+        c.font = Font(name=FN, size=11, color="FF0000" if red else "000000", bold=bold)
+        if fill: c.fill = fill
+        if border: c.border = border
+        if nf: c.number_format = nf
+        return c
+
+    put(1, 1, "BRANCH", grey, box)
+    put(2, 1, "MPESA SALES", None, box)
+    put(3, 1, "MPESA STATEMENT(Total Paid in)", None, box)
+    put(4, 1, "VARIANCE", grey, box)
+    for n, r in enumerate(cols):
+        col = first + n
+        h = put(1, col, r["name"], grey, box)
+        put(2, col, None, nf=NUM)
+        if r["sheet"]:
+            q = r["sheet"].replace("'", "''")
+            h.hyperlink = f"#'{q}'!A1"
+            if r["vcell"]:
+                put(3, col, f"='{q}'!{r['vcell']}", nf=NUM)
+            else:
+                put(3, col, None, nf=NUM)
+        else:
+            put(3, col, None, nf=NUM)
+        put(4, col, f"={L(col)}2-{L(col)}3", grey, box, red=True, nf=NUM)
+    put(1, tc, "TOTALS", grey, box)
+    for row in (2, 3):
+        put(row, tc, f"=SUM({L(first)}{row}:{L(lastc)}{row})", None, box, nf=NUM)
+    put(4, tc, f"={L(tc)}2-{L(tc)}3", grey, box, red=True, nf=NUM)
+
+    # information rows underneath (outside the template block)
+    small = Font(name=FN, size=9, color="595959")
+    sm.cell(row=6, column=1, value="STATEMENT PERIOD").font = small
+    sm.cell(row=7, column=1, value="NOTE").font = small
+    for n, r in enumerate(cols):
+        col = first + n
+        p = r["period"]
+        if p:
+            txt = f"{p[0]:%d/%m}" if p[0] == p[1] else f"{p[0]:%d/%m}-{p[1]:%d/%m}"
+            if p[0].year != p[1].year:
+                txt = f"{p[0]:%d/%m/%y}-{p[1]:%d/%m/%y}"
+        else:
+            txt = None
+        c = sm.cell(row=6, column=col, value=txt)
+        c.font = Font(name=FN, size=9, color="FF0000" if not r["per_ok"] else "595959", bold=not r["per_ok"])
+        c.alignment = Alignment(horizontal="center")
+        note = r["note"].replace(" - not in branches.csv", "").replace("PERIOD DIFFERS from the other statements", "Period differs")
+        note = note.replace("INACTIVE - blank sheet, no statement expected", "Inactive")
+        note = note.replace("Marked INACTIVE in branches.csv but a statement was uploaded", "Marked inactive!")
+        if note.startswith("UNIDENTIFIED"):
+            note = "Unidentified"
+        c = sm.cell(row=7, column=col, value=note or None)
+        c.font = Font(name=FN, size=9, color="C00000" if note else "595959")
+        c.alignment = Alignment(horizontal="center", wrap_text=True, vertical="top")
+    sm.cell(row=9, column=1, value=f"Statement period: {report['period_text']}").font = Font(name=FN, size=10, bold=True)
+    sm.column_dimensions["A"].width = 30
+    for n, r in enumerate(cols):
+        sm.column_dimensions[L(first + n)].width = max(14, min(len(str(r["name"])) + 3, 26))
+    sm.column_dimensions[L(tc)].width = 16
+    sm.freeze_panes = "B2"
     out.calculation.fullCalcOnLoad = True
 
     buf = io.BytesIO()
