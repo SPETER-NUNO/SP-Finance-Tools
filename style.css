@@ -1,0 +1,193 @@
+.stApp, [data-testid="stAppViewContainer"] {
+    background-color: #F8FAFC;
+    color: #0F2942;
+}
+
+.block-container {
+    padding-top: 2.5rem;
+    padding-bottom: 2.2rem;
+    max-width: 1220px;
+}
+
+.ssp-topbar {
+    background: linear-gradient(90deg, #0F2942 0%, #153A5C 70%, #0E7C66 100%);
+    color: #FFFFFF;
+    padding: 11px 18px;
+    border-radius: 8px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-weight: 600;
+    font-size: 0.95rem;
+    margin-bottom: 14px;
+    box-shadow: 0 2px 8px rgba(15, 41, 66, 0.08);
+}
+
+.ssp-topbar-sub {
+    font-weight: 400;
+    font-size: 0.82rem;
+    opacity: 0.92;
+}
+
+.ssp-tool-banner {
+    background: linear-gradient(120deg, #0F2942 0%, #153A5C 65%, #0E7C66 100%);
+    color: #FFFFFF;
+    border-radius: 10px;
+    padding: 16px 20px;
+    margin-bottom: 16px;
+    border-left: 6px solid #D9822B;
+    box-shadow: 0 3px 10px rgba(15, 41, 66, 0.08);
+}
+
+.ssp-tool-banner-title {
+    font-size: 1.35rem;
+    font-weight: 800;
+    margin: 0;
+    line-height: 1.2;
+}
+
+.ssp-tool-banner-sub {
+    font-size: 0.86rem;
+    opacity: 0.92;
+    margin-top: 4px;
+}
+
+.ssp-brand-box {
+    background: #FFFFFF;
+    border: 1px solid #E2E8F0;
+    border-left: 6px solid #0F2942;
+    border-radius: 10px;
+    padding: 16px 20px;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    box-shadow: 0 2px 8px rgba(15, 41, 66, 0.05);
+}
+
+.ssp-brand-icon {
+    width: 48px;
+    height: 48px;
+    border-radius: 12px;
+    background: linear-gradient(135deg, #0F2942, #0E7C66);
+    color: #FFFFFF;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 1.45rem;
+    flex-shrink: 0;
+}
+
+.ssp-brand-title {
+    color: #0F2942;
+    font-size: 1.5rem;
+    font-weight: 800;
+    letter-spacing: 0.4px;
+    margin: 0;
+    line-height: 1.15;
+}
+
+.ssp-brand-tag {
+    color: #0E7C66;
+    font-size: 0.85rem;
+    font-weight: 600;
+    margin-top: 3px;
+}
+
+.ssp-benefits-card {
+    background: #FFFFFF;
+    border: 1px solid #E2E8F0;
+    border-radius: 10px;
+    padding: 16px 18px;
+    margin-top: 12px;
+    box-shadow: 0 2px 8px rgba(15, 41, 66, 0.04);
+}
+
+.ssp-benefits-title {
+    color: #0F2942;
+    font-size: 1rem;
+    font-weight: 700;
+    margin-bottom: 8px;
+}
+
+.ssp-benefit-list {
+    margin: 0;
+    padding-left: 18px;
+    color: #1E293B;
+    font-size: 0.9rem;
+    line-height: 1.55;
+}
+
+.ssp-tool-header {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 8px;
+}
+
+.ssp-tool-circle {
+    width: 34px;
+    height: 34px;
+    border-radius: 50%;
+    background: #D9822B;
+    color: #FFFFFF;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-weight: 700;
+    flex-shrink: 0;
+}
+
+.ssp-tool-label {
+    font-weight: 700;
+    color: #0F2942;
+    font-size: 1rem;
+}
+
+[data-testid="stFileUploader"] section {
+    background-color: #FFFFFF;
+    border: 1.5px dashed #0E7C66;
+    border-radius: 10px;
+}
+
+[data-testid="stExpander"] {
+    background-color: #FFFFFF;
+    border: 1px solid #E2E8F0;
+    border-radius: 10px;
+}
+
+div.stButton > button[kind="primary"] {
+    background: linear-gradient(135deg, #0E7C66 0%, #0F2942 100%);
+    color: #FFFFFF;
+    border: none;
+    font-weight: 600;
+}
+
+.ssp-contact-card {
+    background: #FFFFFF;
+    border: 1px solid #CBD5E1;
+    border-top: 4px solid #0F2942;
+    border-radius: 8px;
+    padding: 12px 10px;
+    text-align: center;
+    transition: transform 0.15s ease, border-color 0.15s ease;
+}
+
+.ssp-contact-card:hover {
+    border-top-color: #D9822B;
+    transform: translateY(-2px);
+}
+
+.ssp-contact-card a {
+    text-decoration: none;
+    color: #0F2942;
+    font-weight: 700;
+    font-size: 0.88rem;
+    display: block;
+}
+
+.ssp-contact-sub {
+    color: #0E7C66;
+    font-size: 0.76rem;
+    font-weight: 600;
+    margin-top: 3px;
+}
