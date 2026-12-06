@@ -27,6 +27,9 @@ DEFAULT_CODE_MAPPING = {
     16: "Glovo",               # Glovo
     14: "E-Commerce",          # E-Commerce
     9:  "Tender Remove/Float", # Tender Remove/Float
+    20: "Customer Account",    # Customer Account
+    4:  "Customer Account",    # Customer Account
+    18: "Credit",              # Credit
 }
 
 
