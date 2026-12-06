@@ -155,11 +155,30 @@
     border-radius: 10px;
 }
 
-div.stButton > button[kind="primary"] {
-    background: linear-gradient(135deg, #0E7C66 0%, #0F2942 100%);
-    color: #FFFFFF;
-    border: none;
-    font-weight: 600;
+/* Warm orange/amber Back to Tools button */
+.st-key-btn_back_to_tools button {
+    background: linear-gradient(135deg, #D9822B 0%, #B86416 100%) !important;
+    color: #FFFFFF !important;
+    border: none !important;
+    font-weight: 600 !important;
+}
+
+.st-key-btn_back_to_tools button:hover {
+    filter: brightness(1.06);
+}
+
+/* Primary action buttons & download buttons in matching theme color */
+div.stButton > button[kind="primary"],
+div.stDownloadButton > button {
+    background: linear-gradient(135deg, #0E7C66 0%, #0F2942 100%) !important;
+    color: #FFFFFF !important;
+    border: none !important;
+    font-weight: 600 !important;
+}
+
+div.stButton > button[kind="primary"]:hover,
+div.stDownloadButton > button:hover {
+    filter: brightness(1.06);
 }
 
 .ssp-contact-card {
