@@ -1,6 +1,7 @@
 import os
 import urllib.parse
 from datetime import datetime
+from pathlib import Path
 import streamlit as st
 import consolidate as C
 import branch_sales as BS
@@ -24,6 +25,8 @@ NAVY = "#0F2942"
 EMERALD = "#0E7C66"
 AMBER = "#D9822B"
 
+APP_DIR = Path(__file__).resolve().parent
+
 
 @st.cache_data
 def cached_branches(csv_bytes: bytes):
@@ -41,8 +44,20 @@ def read_disk_bytes(path_str: str) -> bytes:
         return f.read()
 
 
+def get_default_file(attr_name: str, fallback_names: tuple[str, ...]) -> Path:
+    val = getattr(BS, attr_name, None)
+    if val is not None:
+        return Path(val)
+    for folder in (APP_DIR, APP_DIR / "data"):
+        for name in fallback_names:
+            p = folder / name
+            if p.exists():
+                return p
+    return APP_DIR / fallback_names[0]
+
+
 if "active_tool" not in st.session_state:
-    st.session_state.active_tool = "sales"  # "mpesa" or "sales"
+    st.session_state.active_tool = None  # Hidden on front page until a tool is clicked
 
 st.markdown(
     f"""
@@ -56,7 +71,7 @@ st.markdown(
             padding-bottom: 2rem;
             max-width: 1220px;
         }}
-        /* Top bar (replaces green top strip) */
+        /* Top bar */
         .ssp-topbar {{
             background: linear-gradient(90deg, {NAVY} 0%, #153A5C 70%, {EMERALD} 100%);
             color: #FFFFFF;
@@ -166,7 +181,7 @@ st.markdown(
             border: none;
             font-weight: 600;
         }}
-        /* Bottom contact tiles (replaces pink bottom boxes) */
+        /* Bottom contact tiles */
         .ssp-contact-card {{
             background: #FFFFFF;
             border: 1px solid #CBD5E1;
@@ -291,6 +306,7 @@ with right_col:
             use_container_width=True,
         ):
             st.session_state.active_tool = "mpesa"
+            st.rerun()
 
     with t_col2:
         st.markdown(
@@ -309,136 +325,146 @@ with right_col:
             use_container_width=True,
         ):
             st.session_state.active_tool = "sales"
+            st.rerun()
 
-st.divider()
+# 4. ACTIVE TOOL WORKSPACE (ONLY SHOWN AFTER CLICKING A TOOL)
+if st.session_state.active_tool is not None:
+    st.divider()
+    if st.button("← Back to Tools", key="btn_back_to_tools"):
+        st.session_state.active_tool = None
+        st.rerun()
 
-# 4. ACTIVE TOOL WORKSPACE (FILE UPLOAD & EXECUTION)
-if st.session_state.active_tool == "mpesa":
-    st.subheader("📒 M-Pesa Statement Consolidator")
+    if st.session_state.active_tool == "mpesa":
+        st.subheader("📒 M-Pesa Statement Consolidator")
 
-    with st.expander("M-Pesa Settings", expanded=False):
-        c1, c2, c3 = st.columns(3)
-        id_cell = c1.text_input("Short-code cell", C.ID_CELL, key="mpesa_id_cell").strip().upper()
-        value_label = c2.text_input("Summary value label", C.VALUE_LABEL, key="mpesa_val_label").strip()
-        value_cell = c3.text_input("Fallback value cell", C.VALUE_CELL, key="mpesa_val_cell").strip().upper()
-        csv_up = st.file_uploader("branches.csv (optional)", type="csv", key="mpesa_csv_up")
+        with st.expander("M-Pesa Settings", expanded=False):
+            c1, c2, c3 = st.columns(3)
+            id_cell = c1.text_input("Short-code cell", C.ID_CELL, key="mpesa_id_cell").strip().upper()
+            value_label = c2.text_input("Summary value label", C.VALUE_LABEL, key="mpesa_val_label").strip()
+            value_cell = c3.text_input("Fallback value cell", C.VALUE_CELL, key="mpesa_val_cell").strip().upper()
+            csv_up = st.file_uploader("branches.csv (optional)", type="csv", key="mpesa_csv_up")
 
-    mpesa_upload = st.file_uploader(
-        "Upload M-Pesa .zip (or single .xlsx / .xlsm / .xls / .csv)",
-        type=["zip", "xlsx", "xlsm", "xls", "csv"],
-        key="mpesa_file_up",
-    )
+        mpesa_upload = st.file_uploader(
+            "Upload M-Pesa .zip (or single .xlsx / .xlsm / .xls / .csv)",
+            type=["zip", "xlsx", "xlsm", "xls", "csv"],
+            key="mpesa_file_up",
+        )
 
-    if mpesa_upload and st.button("Consolidate M-Pesa", type="primary", key="btn_consolidate_mpesa"):
-        csv_bytes = csv_up.getvalue() if csv_up else read_disk_bytes(C.DEFAULT_CSV)
-        branches = cached_branches(csv_bytes)
-        with st.spinner("Consolidating M-Pesa statements..."):
-            xlsx, new_csv, rep = C.consolidate(
-                mpesa_upload.name,
-                mpesa_upload.getvalue(),
-                branches,
-                id_cell,
-                value_cell,
-                value_label,
+        if mpesa_upload and st.button("Consolidate M-Pesa", type="primary", key="btn_consolidate_mpesa"):
+            csv_bytes = csv_up.getvalue() if csv_up else read_disk_bytes(C.DEFAULT_CSV)
+            branches = cached_branches(csv_bytes)
+            with st.spinner("Consolidating M-Pesa statements..."):
+                xlsx, new_csv, rep = C.consolidate(
+                    mpesa_upload.name,
+                    mpesa_upload.getvalue(),
+                    branches,
+                    id_cell,
+                    value_cell,
+                    value_label,
+                )
+            stem = os.path.splitext(mpesa_upload.name)[0]
+
+            st.subheader("Statement period")
+            (st.warning if rep["period_mismatch"] or rep["period_unknown"] else st.info)(rep["period_text"])
+            for line in rep["period_mismatch"]:
+                st.error("Different period: " + line)
+
+            attention = (
+                rep["new_branches"]
+                or rep["unidentified"]
+                or rep["duplicates"]
+                or rep["unreadable"]
+                or rep["label_missing"]
+                or rep["period_mismatch"]
+                or rep["period_unknown"]
+                or rep["matched_by_holder"]
+                or rep["inactive_with_statement"]
             )
-        stem = os.path.splitext(mpesa_upload.name)[0]
-
-        st.subheader("Statement period")
-        (st.warning if rep["period_mismatch"] or rep["period_unknown"] else st.info)(rep["period_text"])
-        for line in rep["period_mismatch"]:
-            st.error("Different period: " + line)
-
-        attention = (
-            rep["new_branches"]
-            or rep["unidentified"]
-            or rep["duplicates"]
-            or rep["unreadable"]
-            or rep["label_missing"]
-            or rep["period_mismatch"]
-            or rep["period_unknown"]
-            or rep["matched_by_holder"]
-            or rep["inactive_with_statement"]
-        )
-        (st.warning if attention else st.success)(
-            f"Done: {rep['total_sheets']} sheets + SUMMARY."
-            + (" Please review the notices below." if attention else "")
-        )
-
-        st.download_button(
-            "Download consolidated workbook",
-            xlsx,
-            f"Consolidated_{stem}.xlsx",
-            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            key="dl_mpesa_workbook",
-        )
-        if rep["new_branches"] or rep["matched_by_holder"]:
-            st.download_button(
-                "Download branches_updated.csv",
-                new_csv,
-                "branches_updated.csv",
-                "text/csv",
-                key="dl_mpesa_branches_csv",
+            (st.warning if attention else st.success)(
+                f"Done: {rep['total_sheets']} sheets + SUMMARY."
+                + (" Please review the notices below." if attention else "")
             )
-        st.text(C.format_report(rep, id_cell, value_cell))
 
-else:
-    st.subheader("📊 Branch Sales Report Builder")
-
-    with st.expander("Report Builder Settings (Optional)", expanded=False):
-        include_tpl = st.checkbox("Keep template sheet in downloaded report", value=False, key="sales_include_tpl")
-        s1, s2 = st.columns(2)
-        store_up = s1.file_uploader("Override Store List (.xlsx)", type=["xlsx"], key="sales_store_override")
-        tpl_up = s2.file_uploader("Override Report Template (.xlsx)", type=["xlsx"], key="sales_tpl_override")
-
-    sales_upload = st.file_uploader(
-        "Upload Raw Detailed Report (.zip or .xlsx)",
-        type=["zip", "xlsx", "xlsm"],
-        key="sales_raw_upload",
-    )
-
-    if sales_upload and st.button("Generate Branch Sales Report", type="primary", key="btn_generate_sales"):
-        try:
-            store_bytes = store_up.getvalue() if store_up else read_disk_bytes(str(BS.DEFAULT_STORE_LIST))
-            tpl_bytes = tpl_up.getvalue() if tpl_up else read_disk_bytes(str(BS.DEFAULT_TEMPLATE))
-            store_map = cached_store_map(store_bytes)
-
-            with st.spinner("Generating branch sales report..."):
-                sales_xlsx, srep = BS.generate_branch_sales(
-                    sales_upload.name,
-                    sales_upload.getvalue(),
-                    store_map,
-                    tpl_bytes,
-                    include_template_tab=include_tpl,
-                )
-
-            st.success(f"Done: {len(srep['dates'])} date sheet(s) generated ({', '.join(srep['dates'])}).")
-            if srep.get("duplicate_stores"):
-                has_diff = any("DIFFERENT" in item for item in srep["duplicate_stores"])
-                box = st.warning if has_diff else st.info
-                box(
-                    "Duplicate store entries detected (only one sheet's values were used):\n- "
-                    + "\n- ".join(srep["duplicate_stores"])
-                )
-            if srep["unmapped_codes"]:
-                st.warning(
-                    "Unmapped POS codes with non-zero totals (not included): "
-                    + ", ".join(sorted(srep["unmapped_codes"]))
-                )
-            for err in srep["unreadable"]:
-                st.error(err)
-
-            out_filename = f"BRANCH_SALES_REPORT_{datetime.now().strftime('%Y%m%d')}.xlsx"
             st.download_button(
-                "Download Branch Sales Report",
-                sales_xlsx,
-                out_filename,
+                "Download consolidated workbook",
+                xlsx,
+                f"Consolidated_{stem}.xlsx",
                 "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                key="dl_sales_workbook",
+                key="dl_mpesa_workbook",
             )
-        except Exception as e:
-            st.error(f"Error generating report: {e}")
+            if rep["new_branches"] or rep["matched_by_holder"]:
+                st.download_button(
+                    "Download branches_updated.csv",
+                    new_csv,
+                    "branches_updated.csv",
+                    "text/csv",
+                    key="dl_mpesa_branches_csv",
+                )
+            st.text(C.format_report(rep, id_cell, value_cell))
 
-# 5. BOTTOM CONTACT BAR (REPLICATING BOTTOM ACTION BOXES)
+    elif st.session_state.active_tool == "sales":
+        st.subheader("📊 Branch Sales Report Builder")
+
+        with st.expander("Report Builder Settings (Optional)", expanded=False):
+            include_tpl = st.checkbox("Keep template sheet in downloaded report", value=False, key="sales_include_tpl")
+            s1, s2 = st.columns(2)
+            store_up = s1.file_uploader("Override Store List (.xlsx)", type=["xlsx"], key="sales_store_override")
+            tpl_up = s2.file_uploader("Override Report Template (.xlsx)", type=["xlsx"], key="sales_tpl_override")
+
+        sales_upload = st.file_uploader(
+            "Upload Raw Detailed Report (.zip or .xlsx)",
+            type=["zip", "xlsx", "xlsm"],
+            key="sales_raw_upload",
+        )
+
+        if sales_upload and st.button("Generate Branch Sales Report", type="primary", key="btn_generate_sales"):
+            try:
+                default_store = get_default_file("DEFAULT_STORE_LIST", ("Store List (3).xlsx", "Store List.xlsx"))
+                default_tpl = get_default_file(
+                    "DEFAULT_TEMPLATE",
+                    ("DECEMBER 2026 BRANCH SALES.xlsx", "BRANCH SALES.xlsx"),
+                )
+                store_bytes = store_up.getvalue() if store_up else read_disk_bytes(str(default_store))
+                tpl_bytes = tpl_up.getvalue() if tpl_up else read_disk_bytes(str(default_tpl))
+                store_map = cached_store_map(store_bytes)
+
+                with st.spinner("Generating branch sales report..."):
+                    sales_xlsx, srep = BS.generate_branch_sales(
+                        sales_upload.name,
+                        sales_upload.getvalue(),
+                        store_map,
+                        tpl_bytes,
+                        include_template_tab=include_tpl,
+                    )
+
+                st.success(f"Done: {len(srep['dates'])} date sheet(s) generated ({', '.join(srep['dates'])}).")
+                if srep.get("duplicate_stores"):
+                    has_diff = any("DIFFERENT" in item for item in srep["duplicate_stores"])
+                    box = st.warning if has_diff else st.info
+                    box(
+                        "Duplicate store entries detected (only one sheet's values were used):\n- "
+                        + "\n- ".join(srep["duplicate_stores"])
+                    )
+                if srep["unmapped_codes"]:
+                    st.warning(
+                        "Unmapped POS codes with non-zero totals (not included): "
+                        + ", ".join(sorted(srep["unmapped_codes"]))
+                    )
+                for err in srep["unreadable"]:
+                    st.error(err)
+
+                out_filename = f"BRANCH_SALES_REPORT_{datetime.now().strftime('%Y%m%d')}.xlsx"
+                st.download_button(
+                    "Download Branch Sales Report",
+                    sales_xlsx,
+                    out_filename,
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    key="dl_sales_workbook",
+                )
+            except Exception as e:
+                st.error(f"Error generating report: {e}")
+
+# 5. BOTTOM CONTACT BAR
 st.divider()
 st.markdown("**Contact & Profiles**")
 
