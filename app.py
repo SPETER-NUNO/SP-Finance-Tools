@@ -127,235 +127,30 @@ if st.session_state.active_tool is None:
 
     with right_col:
         st.markdown("#### Select a Tool")
-        t_col1, t_col2 = st.columns(2)
-        with t_col1:
+        h_col1, h_col2 = st.columns(2, vertical_alignment="center")
+        with h_col1:
             st.markdown(
                 '<div class="ssp-tool-header"><span class="ssp-tool-circle">📒</span>'
                 '<span class="ssp-tool-label">M-Pesa Statement Consolidator</span></div>',
                 unsafe_allow_html=True,
             )
-            if st.button("Open M-Pesa Consolidator", key="select_tool_mpesa", type="primary", use_container_width=True):
-                st.session_state.active_tool = "mpesa"
-                st.rerun()
-
-        with t_col2:
+        with h_col2:
             st.markdown(
                 '<div class="ssp-tool-header"><span class="ssp-tool-circle">📊</span>'
                 '<span class="ssp-tool-label">Branch Sales Report Builder</span></div>',
                 unsafe_allow_html=True,
             )
+
+        b_col1, b_col2 = st.columns(2)
+        with b_col1:
+            if st.button("Open M-Pesa Consolidator", key="select_tool_mpesa", type="primary", use_container_width=True):
+                st.session_state.active_tool = "mpesa"
+                st.rerun()
+        with b_col2:
             if st.button("Open Branch Sales Builder", key="select_tool_sales", type="primary", use_container_width=True):
                 st.session_state.active_tool = "sales"
                 st.rerun()
 
     st.divider()
     st.markdown("**Contact & Profiles**")
-    wa_msg = urllib.parse.quote("Hello, I would like assistance regarding SSP Finance Tools.")
-    mail_subj = urllib.parse.quote("SSP Finance Tools Inquiry")
-    c_phone, c_mail, c_li, c_wa, c_st = st.columns(5)
-
-    with c_phone:
-        st.markdown(
-            f'<div class="ssp-contact-card"><a href="tel:{CONTACT_PHONE}">📞 Phone Call</a>'
-            f'<div class="ssp-contact-sub">{CONTACT_PHONE}</div></div>',
-            unsafe_allow_html=True,
-        )
-    with c_mail:
-        st.markdown(
-            f'<div class="ssp-contact-card"><a href="mailto:{CONTACT_EMAIL}?subject={mail_subj}">✉️ Email</a>'
-            f'<div class="ssp-contact-sub">Send Mail</div></div>',
-            unsafe_allow_html=True,
-        )
-    with c_li:
-        st.markdown(
-            f'<div class="ssp-contact-card"><a href="{CONTACT_LINKEDIN}" target="_blank" rel="noopener noreferrer">💼 LinkedIn</a>'
-            f'<div class="ssp-contact-sub">View Profile</div></div>',
-            unsafe_allow_html=True,
-        )
-    with c_wa:
-        st.markdown(
-            f'<div class="ssp-contact-card"><a href="https://wa.me/{CONTACT_WHATSAPP}?text={wa_msg}" target="_blank" rel="noopener noreferrer">💬 WhatsApp</a>'
-            f'<div class="ssp-contact-sub">Send Message</div></div>',
-            unsafe_allow_html=True,
-        )
-    with c_st:
-        st.markdown(
-            f'<div class="ssp-contact-card"><a href="{CONTACT_STREAMLIT}" target="_blank" rel="noopener noreferrer">🚀 Streamlit</a>'
-            f'<div class="ssp-contact-sub">View Handle</div></div>',
-            unsafe_allow_html=True,
-        )
-
-# =====================================================================
-# ACTIVE TOOL WORKSPACE (ONLY THIS VIEW RENDERS WHEN A TOOL IS ACTIVE)
-# =====================================================================
-else:
-    st.markdown(
-        '<div class="ssp-topbar"><div>SSP Finance Tools</div>'
-        '<div class="ssp-topbar-sub">Treasury Ledger Workspace</div></div>',
-        unsafe_allow_html=True,
-    )
-
-    nav_col, _ = st.columns([1.4, 4.6])
-    with nav_col:
-        if st.button("← Back to Tools", key="btn_back_to_tools", use_container_width=True):
-            st.session_state.active_tool = None
-            st.rerun()
-
-    if st.session_state.active_tool == "mpesa":
-        st.markdown(
-            '<div class="ssp-tool-banner"><div class="ssp-tool-banner-title">📒 M-Pesa Statement Consolidator</div>'
-            '<div class="ssp-tool-banner-sub">Consolidate branch M-Pesa statements, validate periods, and generate SUMMARY workbooks.</div></div>',
-            unsafe_allow_html=True,
-        )
-        with st.expander("M-Pesa Settings", expanded=False):
-            c1, c2, c3 = st.columns(3)
-            id_cell = c1.text_input("Short-code cell", C.ID_CELL, key="mpesa_id_cell").strip().upper()
-            value_label = c2.text_input("Summary value label", C.VALUE_LABEL, key="mpesa_val_label").strip()
-            value_cell = c3.text_input("Fallback value cell", C.VALUE_CELL, key="mpesa_val_cell").strip().upper()
-            csv_up = st.file_uploader("branches.csv (optional)", type="csv", key="mpesa_csv_up")
-
-        mpesa_upload = st.file_uploader(
-            "Upload M-Pesa .zip (or single .xlsx / .xlsm / .xls / .csv)",
-            type=["zip", "xlsx", "xlsm", "xls", "csv"],
-            key="mpesa_file_up",
-        )
-
-        act1, act2, _ = st.columns([1.5, 2.2, 2.3])
-        with act1:
-            run_mpesa = st.button(
-                "Consolidate M-Pesa",
-                type="primary",
-                key="btn_consolidate_mpesa",
-                disabled=mpesa_upload is None,
-                use_container_width=True,
-            )
-
-        if run_mpesa and mpesa_upload:
-            csv_bytes = csv_up.getvalue() if csv_up else read_disk_bytes(C.DEFAULT_CSV)
-            branches = cached_branches(csv_bytes)
-            with st.spinner("Consolidating M-Pesa statements..."):
-                xlsx, new_csv, rep = C.consolidate(
-                    mpesa_upload.name, mpesa_upload.getvalue(), branches, id_cell, value_cell, value_label
-                )
-            st.session_state.mpesa_result = {
-                "stem": os.path.splitext(mpesa_upload.name)[0],
-                "xlsx": xlsx,
-                "new_csv": new_csv,
-                "rep": rep,
-            }
-
-        mres = st.session_state.mpesa_result
-        with act2:
-            if mres is not None:
-                st.download_button(
-                    "Download consolidated workbook",
-                    mres["xlsx"],
-                    f"Consolidated_{mres['stem']}.xlsx",
-                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    key="dl_mpesa_workbook",
-                    use_container_width=True,
-                )
-
-        if mres is not None:
-            rep = mres["rep"]
-            new_csv = mres["new_csv"]
-            st.subheader("Statement period")
-            (st.warning if rep["period_mismatch"] or rep["period_unknown"] else st.info)(rep["period_text"])
-            for line in rep["period_mismatch"]:
-                st.error("Different period: " + line)
-
-            attention = (
-                rep["new_branches"] or rep["unidentified"] or rep["duplicates"] or rep["unreadable"]
-                or rep["label_missing"] or rep["period_mismatch"] or rep["period_unknown"]
-                or rep["matched_by_holder"] or rep["inactive_with_statement"]
-            )
-            (st.warning if attention else st.success)(
-                f"Done: {rep['total_sheets']} sheets + SUMMARY."
-                + (" Please review the notices below." if attention else "")
-            )
-            if rep["new_branches"] or rep["matched_by_holder"]:
-                st.download_button(
-                    "Download branches_updated.csv", new_csv, "branches_updated.csv",
-                    "text/csv", key="dl_mpesa_branches_csv",
-                )
-            st.text(C.format_report(rep, id_cell, value_cell))
-
-    elif st.session_state.active_tool == "sales":
-        st.markdown(
-            '<div class="ssp-tool-banner"><div class="ssp-tool-banner-title">📊 Branch Sales Report Builder</div>'
-            '<div class="ssp-tool-banner-sub">Build daily store sales sheets from raw POS exports with automatic duplicate store protection.</div></div>',
-            unsafe_allow_html=True,
-        )
-        with st.expander("Report Builder Settings (Optional)", expanded=False):
-            include_tpl = st.checkbox("Keep template sheet in downloaded report", value=False, key="sales_include_tpl")
-            s1, s2 = st.columns(2)
-            store_up = s1.file_uploader("Override Store List (.xlsx)", type=["xlsx"], key="sales_store_override")
-            tpl_up = s2.file_uploader("Override Report Template (.xlsx)", type=["xlsx"], key="sales_tpl_override")
-
-        sales_upload = st.file_uploader(
-            "Upload Raw Detailed Report (.zip or .xlsx)",
-            type=["zip", "xlsx", "xlsm"],
-            key="sales_raw_upload",
-        )
-
-        s_act1, s_act2, _ = st.columns([1.8, 2.2, 2.0])
-        with s_act1:
-            run_sales = st.button(
-                "Generate Branch Sales Report",
-                type="primary",
-                key="btn_generate_sales",
-                disabled=sales_upload is None,
-                use_container_width=True,
-            )
-
-        if run_sales and sales_upload:
-            try:
-                default_store = get_default_file("DEFAULT_STORE_LIST", ("Store List (3).xlsx", "Store List.xlsx"))
-                default_tpl = get_default_file("DEFAULT_TEMPLATE", ("DECEMBER 2026 BRANCH SALES.xlsx", "BRANCH SALES.xlsx"))
-                store_bytes = store_up.getvalue() if store_up else read_disk_bytes(str(default_store))
-                tpl_bytes = tpl_up.getvalue() if tpl_up else read_disk_bytes(str(default_tpl))
-                store_map = cached_store_map(store_bytes)
-
-                with st.spinner("Generating branch sales report..."):
-                    sales_xlsx, srep = BS.generate_branch_sales(
-                        sales_upload.name, sales_upload.getvalue(), store_map, tpl_bytes, include_template_tab=include_tpl
-                    )
-
-                st.session_state.sales_result = {
-                    "xlsx": sales_xlsx,
-                    "srep": srep,
-                    "filename": f"BRANCH_SALES_REPORT_{datetime.now().strftime('%Y%m%d')}.xlsx",
-                }
-            except Exception as e:
-                st.session_state.sales_result = None
-                st.error(f"Error generating report: {e}")
-
-        sres = st.session_state.sales_result
-        with s_act2:
-            if sres is not None:
-                st.download_button(
-                    "Download Branch Sales Report",
-                    sres["xlsx"],
-                    sres["filename"],
-                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    key="dl_sales_workbook",
-                    use_container_width=True,
-                )
-
-        if sres is not None:
-            srep = sres["srep"]
-            st.success(f"Done: {len(srep['dates'])} date sheet(s) generated ({', '.join(srep['dates'])}).")
-            if srep.get("duplicate_stores"):
-                has_diff = any("DIFFERENT" in item for item in srep["duplicate_stores"])
-                box = st.warning if has_diff else st.info
-                box(
-                    "Duplicate store entries detected (only one sheet's values were used):\n- "
-                    + "\n- ".join(srep["duplicate_stores"])
-                )
-            if srep["unmapped_codes"]:
-                st.warning(
-                    "Unmapped POS codes with non-zero totals (not included): "
-                    + ", ".join(sorted(srep["unmapped_codes"]))
-                )
-            for err in srep["unreadable"]:
-                st.error(err)
+    wa_msg =
