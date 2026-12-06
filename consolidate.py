@@ -3,10 +3,10 @@ Branch workbook consolidator
 ----------------------------
 Takes a .zip (or a single .xlsx) containing branch sheets, identifies each sheet by the
 short code in ID_CELL, renames it using branches.csv, keeps the branch order of the CSV,
-and adds a SUMMARY sheet (pulling VALUE_CELL / VALUE_LABEL from every branch sheet).
+and adds a SUMMARY sheet (pulling VALUE_CELL / VALUE_LABEL from every branch sheet),
+plus WITHDRAWN FOR ORGANIZATION ACCOUNT, MPESA TILL CHARGES, and TOTAL WITHDRAWN.
 When statements span more than one day, also adds per-date sheets (DD.MM.YYYY) after SUMMARY
-summing Paid In (column F) for that date using timestamps in columns B and C, laid out
-horizontally branch-by-branch in the exact sequence of the SUMMARY sheet.
+with the same horizontal layout.
 
 Command line:
     python consolidate.py upload.zip                       (uses branches.csv beside this file)
@@ -38,11 +38,14 @@ CODE_PATTERN = re.compile(r"^(?=.*\d)[A-Z0-9][A-Z0-9_-]{0,19}$")  # what an ID l
 DEFAULT_CSV = os.path.join(os.path.dirname(os.path.abspath(__file__)), "branches.csv")
 FONT = "Arial"
 
-# Daily Paid-In sheet settings (used when statements cover > 1 distinct date)
+# Statement table & multi-day sheet settings
 TX_START_ROW = 8          # Row 7 is column headers; data rows start on Row 8
 TS_COL_B = 2              # Column B (1-based): Completion Time
 TS_COL_C = 3              # Column C (1-based): Initiation Time
+DETAILS_COL = 4           # Column D (1-based): Transaction description / Details
 PAID_IN_COL = 6           # Column F (1-based): Paid In
+WITHDRAWN_COL = 7         # Column G (1-based): Withdrawn
+ORG_SETTLEMENT_DESC = "merchant account to organization settlement account"
 DAILY_SHEET_FMT = "%d.%m.%Y"  # e.g. 01.12.2026
 # -------------------------------------------------------------------------
 
@@ -50,6 +53,11 @@ DAILY_SHEET_FMT = "%d.%m.%Y"  # e.g. 01.12.2026
 def _hkey(text):
     """Account-holder text -> comparable key (ignores case, spaces, dashes, punctuation)."""
     return re.sub(r"[^a-z0-9]+", "", str(text or "").lower())
+
+
+def _desc_key(text):
+    """Normalized description text for matching Column D."""
+    return re.sub(r"\s+", " ", str(text or "").strip().lower())
 
 
 def load_branches(csv_source):
@@ -326,26 +334,52 @@ def _to_amount(v):
     return None
 
 
-def _extract_daily_paid_in(ws):
+def _extract_statement_metrics(ws):
     """
-    Scans transaction rows (from TX_START_ROW downward) using timestamps in Column B (Completion Time)
-    and Column C (Initiation Time), and sums Paid In values from Column F (6) per calendar date.
-    Returns dict[date, float].
+    Scans transaction rows (from TX_START_ROW downward) and returns:
+      - daily_paid_in: dict[date, float] summing Column F (Paid In) per calendar date
+      - org_withdrawn: float sum of withdrawn amounts (Column G) where Column D is
+        'Merchant Account to Organization Settlement Account'
+      - till_charges: float sum of all other withdrawn amounts (Column G)
+      - daily_org_withdrawn: dict[date, float]
+      - daily_till_charges: dict[date, float]
     """
-    per_day = defaultdict(float)
+    daily_paid_in = defaultdict(float)
+    daily_org_withdrawn = defaultdict(float)
+    daily_till_charges = defaultdict(float)
+    org_withdrawn = 0.0
+    till_charges = 0.0
+
     for r in range(TX_START_ROW, ws.max_row + 1):
         val_b = ws.cell(row=r, column=TS_COL_B).value
         val_c = ws.cell(row=r, column=TS_COL_C).value
-        val_f = ws.cell(row=r, column=PAID_IN_COL).value
-
-        amt = _to_amount(val_f)
-        if amt is None or amt == 0.0:
-            continue
+        desc = _desc_key(ws.cell(row=r, column=DETAILS_COL).value)
+        paid_amt = _to_amount(ws.cell(row=r, column=PAID_IN_COL).value)
+        w_amt = _to_amount(ws.cell(row=r, column=WITHDRAWN_COL).value)
 
         tx_date = _to_date(val_b) or _to_date(val_c)
-        if tx_date is not None:
-            per_day[tx_date] += amt
-    return dict(per_day)
+
+        if paid_amt is not None and paid_amt != 0.0 and tx_date is not None:
+            daily_paid_in[tx_date] += paid_amt
+
+        if w_amt is not None and w_amt != 0.0:
+            mag = abs(w_amt)
+            if desc == ORG_SETTLEMENT_DESC:
+                org_withdrawn += mag
+                if tx_date is not None:
+                    daily_org_withdrawn[tx_date] += mag
+            else:
+                till_charges += mag
+                if tx_date is not None:
+                    daily_till_charges[tx_date] += mag
+
+    return dict(
+        daily_paid_in=dict(daily_paid_in),
+        org_withdrawn=round(org_withdrawn, 2),
+        till_charges=round(till_charges, 2),
+        daily_org_withdrawn=dict(daily_org_withdrawn),
+        daily_till_charges=dict(daily_till_charges),
+    )
 
 
 def _period(ws):
@@ -486,7 +520,9 @@ def consolidate(upload_name, upload_bytes, branches, id_cell=ID_CELL, value_cell
         shown = title
         title = _safe_title(title, used)
         ws = out.create_sheet(title)
-        vcell, daily_paid_in = None, {}
+        vcell = None
+        metrics = dict(daily_paid_in={}, org_withdrawn=None, till_charges=None,
+                       daily_org_withdrawn={}, daily_till_charges={})
         if s is None:
             ws.sheet_properties.tabColor = "BFBFBF"
         else:
@@ -503,17 +539,22 @@ def consolidate(upload_name, upload_bytes, branches, id_cell=ID_CELL, value_cell
                 if major and s["period"] != major:
                     report["period_mismatch"].append(f'{title}: {per}  (others: {_fmt_period(major)})  [{s["label"]}]')
                     note = (note + "; " if note else "") + "PERIOD DIFFERS from the other statements"
-            daily_paid_in = _extract_daily_paid_in(s["ws"])
+            metrics = _extract_statement_metrics(s["ws"])
 
         summary_rows.append(dict(
             idx=idx,
             name=shown,
             sheet=title,
             vcell=vcell,
+            has_statement=(s is not None),
             period=s["period"] if s else None,
             per_ok=(not s) or (not major) or s["period"] == major,
             note=note,
-            daily_paid_in=daily_paid_in,
+            daily_paid_in=metrics["daily_paid_in"],
+            org_withdrawn=metrics["org_withdrawn"],
+            till_charges=metrics["till_charges"],
+            daily_org_withdrawn=metrics["daily_org_withdrawn"],
+            daily_till_charges=metrics["daily_till_charges"],
         ))
     report["total_sheets"] = len(plan)
 
@@ -527,7 +568,9 @@ def consolidate(upload_name, upload_bytes, branches, id_cell=ID_CELL, value_cell
         else:
             cols.append(dict(
                 idx=i, name=name or holder or code or till, sheet=None, vcell=None,
-                period=None, per_ok=True, note="No statement yet", daily_paid_in={}
+                has_statement=False, period=None, per_ok=True, note="No statement yet",
+                daily_paid_in={}, org_withdrawn=None, till_charges=None,
+                daily_org_withdrawn={}, daily_till_charges={}
             ))
     cols += [r for r in summary_rows if r["idx"] is None]
 
@@ -585,10 +628,14 @@ def consolidate(upload_name, upload_bytes, branches, id_cell=ID_CELL, value_cell
     put(sm, 3, 1, "BRANCH", grey, box, align=mid)
     put(sm, 4, 1, "MPESA STATEMENT(Total Paid in)", None, box)
     put(sm, 5, 1, "Note", None, box)
+    put(sm, 6, 1, "WITHDRAWN FOR ORGANIZATION ACCOUNT", None, box)
+    put(sm, 7, 1, "MPESA TILL CHARGES", None, box)
+    put(sm, 8, 1, "TOTAL WITHDRAWN", None, box)
     sm.row_dimensions[3].height = 36.5
 
     for n, r in enumerate(cols):
         col = first + n
+        clet = L(col)
         p = r["period"]
         if p:
             txt = f"{p[0]:%d/%m}" if p[0] == p[1] else f"{p[0]:%d/%m}-{p[1]:%d/%m}"
@@ -605,10 +652,22 @@ def consolidate(upload_name, upload_bytes, branches, id_cell=ID_CELL, value_cell
             if r["vcell"]:
                 put(sm, 4, col, f"='{q}'!{r['vcell']}", nf=NUM)
         put(sm, 5, col, short_note(r["note"]) or None, color="C00000")
+        if r["has_statement"]:
+            put(sm, 6, col, r["org_withdrawn"], nf=NUM)
+            put(sm, 7, col, r["till_charges"], nf=NUM)
+            put(sm, 8, col, f"={clet}6+{clet}7", nf=NUM)
+        else:
+            put(sm, 6, col, None, nf=NUM)
+            put(sm, 7, col, None, nf=NUM)
+            put(sm, 8, col, None, nf=NUM)
 
     put(sm, 3, tc, "TOTALS", grey, box, align=mid)
     put(sm, 4, tc, f"=SUM({L(first)}4:{L(lastc)}4)", totfill, box, nf=NUM)
-    sm.column_dimensions["A"].width = 30
+    put(sm, 6, tc, f"=SUM({L(first)}6:{L(lastc)}6)", totfill, box, nf=NUM)
+    put(sm, 7, tc, f"=SUM({L(first)}7:{L(lastc)}7)", totfill, box, nf=NUM)
+    put(sm, 8, tc, f"=SUM({L(first)}8:{L(lastc)}8)", totfill, box, nf=NUM)
+
+    sm.column_dimensions["A"].width = 38
     for n, r in enumerate(cols):
         sm.column_dimensions[L(first + n)].width = max(14, min(len(str(r["name"])) + 3, 26))
     sm.column_dimensions[L(tc)].width = 16
@@ -637,11 +696,18 @@ def consolidate(upload_name, upload_bytes, branches, id_cell=ID_CELL, value_cell
             put(dws, 3, 1, "BRANCH", grey, box, align=mid)
             put(dws, 4, 1, "MPESA STATEMENT(Total Paid in)", None, box)
             put(dws, 5, 1, "Note", None, box)
+            put(dws, 6, 1, "WITHDRAWN FOR ORGANIZATION ACCOUNT", None, box)
+            put(dws, 7, 1, "MPESA TILL CHARGES", None, box)
+            put(dws, 8, 1, "TOTAL WITHDRAWN", None, box)
             dws.row_dimensions[3].height = 36.5
 
             for n, r in enumerate(cols):
                 col = first + n
+                clet = L(col)
                 amt = round(float(r.get("daily_paid_in", {}).get(d, 0.0)), 2)
+                d_org = round(float(r.get("daily_org_withdrawn", {}).get(d, 0.0)), 2)
+                d_chg = round(float(r.get("daily_till_charges", {}).get(d, 0.0)), 2)
+
                 put(dws, 2, col, d.strftime("%d/%m"), color="595959", size=9,
                     align=Alignment(horizontal="center"))
                 h = put(dws, 3, col, r["name"], grey, box, align=mid)
@@ -650,11 +716,22 @@ def consolidate(upload_name, upload_bytes, branches, id_cell=ID_CELL, value_cell
                     h.hyperlink = f"#'{q}'!A1"
                 put(dws, 4, col, amt, nf=NUM)
                 put(dws, 5, col, short_note(r["note"]) or None, color="C00000")
+                if r["has_statement"]:
+                    put(dws, 6, col, d_org, nf=NUM)
+                    put(dws, 7, col, d_chg, nf=NUM)
+                    put(dws, 8, col, f"={clet}6+{clet}7", nf=NUM)
+                else:
+                    put(dws, 6, col, None, nf=NUM)
+                    put(dws, 7, col, None, nf=NUM)
+                    put(dws, 8, col, None, nf=NUM)
 
             put(dws, 3, tc, "TOTALS", grey, box, align=mid)
             put(dws, 4, tc, f"=SUM({L(first)}4:{L(lastc)}4)", totfill, box, nf=NUM)
+            put(dws, 6, tc, f"=SUM({L(first)}6:{L(lastc)}6)", totfill, box, nf=NUM)
+            put(dws, 7, tc, f"=SUM({L(first)}7:{L(lastc)}7)", totfill, box, nf=NUM)
+            put(dws, 8, tc, f"=SUM({L(first)}8:{L(lastc)}8)", totfill, box, nf=NUM)
 
-            dws.column_dimensions["A"].width = 30
+            dws.column_dimensions["A"].width = 38
             for n, r in enumerate(cols):
                 dws.column_dimensions[L(first + n)].width = max(14, min(len(str(r["name"])) + 3, 26))
             dws.column_dimensions[L(tc)].width = 16
