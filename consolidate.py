@@ -305,3 +305,444 @@ def _to_datetime(v):
             try:
                 return datetime.strptime(s, f)
             except ValueError:
+                pass
+    return None
+
+
+def _to_date(v):
+    dt = _to_datetime(v)
+    return dt.date() if dt else None
+
+
+def _to_amount(v):
+    if v is None or isinstance(v, bool):
+        return None
+    if isinstance(v, (int, float)):
+        return float(v)
+    if isinstance(v, str):
+        cleaned = v.strip().replace(",", "").replace("KES", "").replace("KSH", "").strip()
+        if cleaned.startswith("(") and cleaned.endswith(")"):
+            cleaned = "-" + cleaned[1:-1].strip()
+        if not cleaned:
+            return None
+        try:
+            return float(cleaned)
+        except ValueError:
+            return None
+    return None
+
+
+def _extract_daily_paid_in(ws):
+    """
+    Scans transaction rows (from TX_START_ROW downward) using timestamps in Column B (Completion Time)
+    and Column C (Initiation Time), and sums Paid In values from Column F (6) per calendar date.
+    Returns dict[date, float].
+    """
+    per_day = defaultdict(float)
+    for r in range(TX_START_ROW, ws.max_row + 1):
+        val_b = ws.cell(row=r, column=TS_COL_B).value
+        val_c = ws.cell(row=r, column=TS_COL_C).value
+        val_f = ws.cell(row=r, column=PAID_IN_COL).value
+
+        amt = _to_amount(val_f)
+        if amt is None or amt == 0.0:
+            continue
+
+        tx_date = _to_date(val_b) or _to_date(val_c)
+        if tx_date is not None:
+            per_day[tx_date] += amt
+    return dict(per_day)
+
+
+def _period(ws):
+    """(from_date, to_date) read from the 'Time Period: From <date> To <date>' header row, else None."""
+    for row in ws.iter_rows(min_row=1, max_row=10):
+        if str(row[0].value or "").strip().lower().startswith("time period"):
+            vals = [c.value for c in row]
+            lows = [str(v).strip().lower() if isinstance(v, str) else "" for v in vals]
+            try:
+                d1 = _to_date(vals[lows.index("from") + 1])
+                d2 = _to_date(vals[lows.index("to") + 1])
+            except (ValueError, IndexError):
+                return None
+            return (d1, d2) if d1 and d2 else None
+    return None
+
+
+def _fmt_period(p):
+    if not p:
+        return "not found"
+    f = lambda d: d.strftime("%d %b %Y")
+    return f(p[0]) if p[0] == p[1] else f"{f(p[0])} to {f(p[1])}"
+
+
+def consolidate(upload_name, upload_bytes, branches, id_cell=ID_CELL, value_cell=VALUE_CELL, value_label=VALUE_LABEL):
+    """
+    Returns (xlsx_bytes, updated_branches_csv_text, report_dict).
+    branches: ordered list from load_branches().
+    """
+    report = dict(total_sheets=0, new_branches=[], unidentified=[], duplicates=[], missing=[],
+                  skipped=[], empty_value=[], unreadable=[], renamed=[], label_missing=[],
+                  period_text="", period_mismatch=[], period_unknown=[],
+                  matched_by_holder=[], inactive=[], inactive_with_statement=[],
+                  daily_dates=[])
+    keymap, holdermap = {}, {}
+    for i, (code, name, till, holder, inactive) in enumerate(branches):
+        for k in (code, till):
+            if k:
+                keymap[k] = i
+        if holder and _hkey(holder) not in holdermap:
+            holdermap[_hkey(holder)] = i
+
+    sheets = []
+    for s in _collect_sheets(upload_name, upload_bytes, report):
+        if s["src_sheet"].strip().lower() in SKIP_SHEETS:
+            report["skipped"].append(f'{s["src_file"]} > {s["src_sheet"]}')
+        else:
+            sheets.append(s)
+    for s in sheets:
+        s["period"] = _period(s["ws"])
+    counts = Counter(s["period"] for s in sheets if s["period"])
+    major = counts.most_common(1)[0][0] if counts else None
+
+    identified, new, unidentified = {}, [], []
+    fill_till, fill_holder = {}, {}
+
+    for s in sheets:
+        raw = s["ws"][id_cell].value
+        ident = _norm(raw)
+        s["id"], s["holder"] = ident, _holder(s["ws"])
+        label = f'{s["src_file"]}' + (f' > {s["src_sheet"]}' if s["n_in_file"] > 1 else "")
+        s["label"] = label
+        valid = bool(CODE_PATTERN.match(ident))
+        idx, by_holder = (keymap.get(ident) if valid else None), False
+        if idx is None and s["holder"] and _hkey(s["holder"]) in holdermap:
+            idx, by_holder = holdermap[_hkey(s["holder"])], True
+        if idx is None and not valid:
+            s["why"] = (f"cell {id_cell} is empty" if not ident
+                        else f"cell {id_cell} holds '{raw}', which is not a valid ID")
+            unidentified.append(s)
+            continue
+        first = identified.get(idx) if idx is not None else next((n for n in new if n["id"] == ident), None)
+        if first is not None:
+            keep, drop = first, s
+            if major and s["period"] == major and first["period"] != major:
+                keep, drop = s, first
+                if idx is not None:
+                    identified[idx] = s
+                else:
+                    new[new.index(first)] = s
+            if _same_content(keep["ws"], drop["ws"]):
+                why = "identical transactions"
+            else:
+                why = (f'DIFFERENT transactions - kept period {_fmt_period(keep["period"])} ({keep["ws"].max_row} rows), '
+                       f'ignored period {_fmt_period(drop["period"])} ({drop["ws"].max_row} rows); check which one you want')
+            report["duplicates"].append(f'{ident or s["holder"]}: {drop["label"]} ignored - same branch as {keep["label"]} ({why})')
+        elif idx is not None:
+            identified[idx] = s
+            if by_holder and valid:
+                report["matched_by_holder"].append(
+                    f'{branches[idx][1]}: matched by account holder "{s["holder"]}" - till number {ident} added to branches_updated.csv')
+                fill_till[idx] = ident
+            if not branches[idx][3] and s["holder"]:
+                fill_holder[idx] = s["holder"]
+            if not branches[idx][2] and valid and idx not in fill_till:
+                fill_till[idx] = ident
+        else:
+            new.append(s)
+
+    new.sort(key=lambda s: (s["age"], s["pos"]))
+    unidentified.sort(key=lambda s: (s["age"], s["pos"]))
+
+    plan = []
+    for i, (code, name, till, holder, inactive) in enumerate(branches):
+        title = name or holder or code or till
+        if i in identified:
+            s = identified[i]
+            note = "Marked INACTIVE in branches.csv but a statement was uploaded" if inactive else ""
+            if inactive:
+                report["inactive_with_statement"].append(title)
+            plan.append((code, s["id"], title, s, note, i))
+        elif inactive:
+            plan.append((code, till, title, None, "INACTIVE - blank sheet, no statement expected", i))
+            report["inactive"].append(title)
+        else:
+            exp = f' (expected account holder: {holder})' if holder else ""
+            report["missing"].append(f"{code or till} - {title}{exp}")
+    for s in new:
+        plan.append(("", s["id"], s["holder"] or s["id"], s, "NEW - not in branches.csv", None))
+        report["new_branches"].append(f'{s["id"]} - {s["holder"] or "(no account holder)"}  [{s["label"]}]')
+    for s in unidentified:
+        title = s["src_sheet"] if s["n_in_file"] > 1 else os.path.splitext(s["src_file"])[0]
+        plan.append(("", "", title, s, "UNIDENTIFIED - " + s["why"], None))
+        report["unidentified"].append(f'{s["label"]}: {s["why"]}')
+
+    included = [p for p in plan if p[3] is not None]
+    if major:
+        n_ok = sum(1 for p in included if p[3]["period"] == major)
+        report["period_text"] = f"{_fmt_period(major)}  ({n_ok} of {len(included)} statements)"
+    else:
+        report["period_text"] = "could not be read from the statements"
+
+    out = Workbook()
+    out.remove(out.active)
+    used = {SUMMARY_NAME.lower()}
+    summary_rows = []
+    for code, ident, title, s, note, idx in plan:
+        shown = title
+        title = _safe_title(title, used)
+        ws = out.create_sheet(title)
+        vcell, daily_paid_in = None, {}
+        if s is None:
+            ws.sheet_properties.tabColor = "BFBFBF"
+        else:
+            _copy_sheet(s["ws"], ws, s.setdefault("_cache", {}))
+            vcell, by_label = _find_value_cell(s["ws"], value_label, value_cell)
+            if value_label and not by_label:
+                report["label_missing"].append(f'{title}: label "{value_label}" not found, used {vcell}')
+            if s["ws"][vcell].value in (None, ""):
+                report["empty_value"].append(f"{title}: {vcell} is empty")
+            if s["period"] is None:
+                report["period_unknown"].append(f'{title}: no "Time Period" found in the statement  [{s["label"]}]')
+            else:
+                per = _fmt_period(s["period"])
+                if major and s["period"] != major:
+                    report["period_mismatch"].append(f'{title}: {per}  (others: {_fmt_period(major)})  [{s["label"]}]')
+                    note = (note + "; " if note else "") + "PERIOD DIFFERS from the other statements"
+            daily_paid_in = _extract_daily_paid_in(s["ws"])
+
+        summary_rows.append(dict(
+            idx=idx,
+            name=shown,
+            sheet=title,
+            vcell=vcell,
+            period=s["period"] if s else None,
+            per_ok=(not s) or (not major) or s["period"] == major,
+            note=note,
+            daily_paid_in=daily_paid_in,
+        ))
+    report["total_sheets"] = len(plan)
+
+    # ------------------------------------------------------------ SUMMARY
+    by_idx = {r["idx"]: r for r in summary_rows if r["idx"] is not None}
+    cols = []
+    for i, (code, name, till, holder, inactive) in enumerate(branches):
+        r = by_idx.get(i)
+        if r:
+            cols.append(r)
+        else:
+            cols.append(dict(
+                idx=i, name=name or holder or code or till, sheet=None, vcell=None,
+                period=None, per_ok=True, note="No statement yet", daily_paid_in={}
+            ))
+    cols += [r for r in summary_rows if r["idx"] is None]
+
+    sm = out.create_sheet(SUMMARY_NAME)
+    FN = "Aptos Narrow"
+    grey = PatternFill("solid", start_color="F2F2F2")
+    dark = PatternFill("solid", start_color="A6A6A6")
+    totfill = PatternFill("solid", start_color="D9D9D9")
+    thin = Side(style="thin")
+    box = Border(left=thin, right=thin, top=thin, bottom=thin)
+    NUM = "#,##0.00;\\(#,##0.00\\);\\-"
+    first, lastc = 2, 1 + len(cols)
+    tc = lastc + 1
+    L = get_column_letter
+
+    def put(row, col, value=None, fill=None, border=None, color="000000", nf=None, bold=False, size=11, align=None):
+        c = sm.cell(row=row, column=col, value=value)
+        c.font = Font(name=FN, size=size, color=color, bold=bold)
+        if fill:
+            c.fill = fill
+        if border:
+            c.border = border
+        if nf:
+            c.number_format = nf
+        if align:
+            c.alignment = align
+        return c
+
+    def short_note(note):
+        out_parts = []
+        for part in [p.strip() for p in note.split(";") if p.strip()]:
+            if part.startswith(("No statement", "INACTIVE")):
+                out_parts.append("Statement not included")
+            elif part.startswith("NEW"):
+                out_parts.append("New")
+            elif part.startswith("PERIOD DIFFERS"):
+                out_parts.append("Period differs")
+            elif part.startswith("UNIDENTIFIED"):
+                out_parts.append("Unidentified")
+            elif part.startswith("Marked INACTIVE"):
+                out_parts.append("Marked inactive - statement uploaded")
+            else:
+                out_parts.append(part)
+        return "; ".join(out_parts)
+
+    mid = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    put(1, 1, f"Statement period: {report['period_text']}", dark, bold=True,
+        align=Alignment(horizontal="left", vertical="center"))
+    for col in range(2, tc + 1):
+        sm.cell(row=1, column=col).fill = dark
+    sm.merge_cells(start_row=1, start_column=1, end_row=1, end_column=tc)
+    sm.row_dimensions[1].height = 28.5
+
+    put(2, 1, "STATEMENT PERIOD", bold=True, size=10)
+    put(3, 1, "BRANCH", grey, box, align=mid)
+    put(4, 1, "MPESA STATEMENT(Total Paid in)", None, box)
+    put(5, 1, "Note", None, box)
+    sm.row_dimensions[3].height = 36.5
+
+    for n, r in enumerate(cols):
+        col = first + n
+        p = r["period"]
+        if p:
+            txt = f"{p[0]:%d/%m}" if p[0] == p[1] else f"{p[0]:%d/%m}-{p[1]:%d/%m}"
+            if p[0].year != p[1].year:
+                txt = f"{p[0]:%d/%m/%y}-{p[1]:%d/%m/%y}"
+        else:
+            txt = None
+        put(2, col, txt, color="595959" if r["per_ok"] else "FF0000", bold=not r["per_ok"], size=9,
+            align=Alignment(horizontal="center"))
+        h = put(3, col, r["name"], grey, box, align=mid)
+        if r["sheet"]:
+            q = r["sheet"].replace("'", "''")
+            h.hyperlink = f"#'{q}'!A1"
+            if r["vcell"]:
+                put(4, col, f"='{q}'!{r['vcell']}", nf=NUM)
+        put(5, col, short_note(r["note"]) or None, color="C00000")
+
+    put(3, tc, "TOTALS", grey, box, align=mid)
+    put(4, tc, f"=SUM({L(first)}4:{L(lastc)}4)", totfill, box, nf=NUM)
+    sm.column_dimensions["A"].width = 30
+    for n, r in enumerate(cols):
+        sm.column_dimensions[L(first + n)].width = max(14, min(len(str(r["name"])) + 3, 26))
+    sm.column_dimensions[L(tc)].width = 16
+
+    # ------------------------------------------------- MULTI-DAY PAID-IN SHEETS (AFTER SUMMARY)
+    all_tx_dates = sorted({
+        d
+        for r in cols
+        for d in r.get("daily_paid_in", {}).keys()
+    })
+    if len(all_tx_dates) > 1:
+        for d in all_tx_dates:
+            day_label = d.strftime(DAILY_SHEET_FMT)
+            day_title = _safe_title(day_label, used)
+            report["daily_dates"].append(day_title)
+            dws = out.create_sheet(day_title)
+
+            dws.cell(row=1, column=1, value=f"Paid In Summary (Col F) — {d.strftime('%d %b %Y')}").font = Font(
+                name=FN, size=12, bold=True, color="000000"
+            )
+            dws.cell(row=2, column=1, value="BRANCH").font = Font(name=FN, size=10, bold=True)
+            dws.cell(row=2, column=1).fill = grey
+            dws.cell(row=2, column=1).border = box
+
+            dws.cell(row=2, column=2, value="PAID IN").font = Font(name=FN, size=10, bold=True)
+            dws.cell(row=2, column=2).fill = grey
+            dws.cell(row=2, column=2).border = box
+            dws.cell(row=2, column=2).alignment = Alignment(horizontal="right", vertical="center")
+
+            cur_row = 3
+            for r in cols:
+                amt = round(float(r.get("daily_paid_in", {}).get(d, 0.0)), 2)
+                c_branch = dws.cell(row=cur_row, column=1, value=r["name"])
+                c_branch.font = Font(name=FN, size=10)
+                c_branch.border = box
+
+                c_val = dws.cell(row=cur_row, column=2, value=amt)
+                c_val.font = Font(name=FN, size=10)
+                c_val.border = box
+                c_val.number_format = NUM
+                cur_row += 1
+
+            end_data_row = cur_row - 1
+            c_tot_lbl = dws.cell(row=cur_row, column=1, value="TOTALS")
+            c_tot_lbl.font = Font(name=FN, size=10, bold=True)
+            c_tot_lbl.fill = totfill
+            c_tot_lbl.border = box
+
+            c_tot_val = dws.cell(row=cur_row, column=2, value=f"=SUM(B3:B{end_data_row})")
+            c_tot_val.font = Font(name=FN, size=10, bold=True)
+            c_tot_val.fill = totfill
+            c_tot_val.border = box
+            c_tot_val.number_format = NUM
+
+            dws.column_dimensions["A"].width = 30
+            dws.column_dimensions["B"].width = 18
+
+    out.calculation.fullCalcOnLoad = True
+
+    buf = io.BytesIO()
+    out.save(buf)
+
+    # updated CSV: existing rows (blanks filled in where learned) + any new IDs appended (oldest -> newest)
+    sio = io.StringIO()
+    w = csv.writer(sio, lineterminator="\n")
+    w.writerow(["Short code", "Sheet name", f"Till number ({id_cell})", "Account holder", "Status (blank = active, Inactive)"])
+    for i, (code, name, till, holder, inactive) in enumerate(branches):
+        w.writerow([code, name, till or fill_till.get(i, ""), holder or fill_holder.get(i, ""), "Inactive" if inactive else ""])
+    for s in new:
+        w.writerow(["", s["holder"] or s["id"], s["id"], s["holder"], ""])
+    return buf.getvalue(), sio.getvalue(), report
+
+
+def format_report(rep, id_cell=ID_CELL, value_cell=VALUE_CELL):
+    L = [f"STATEMENT PERIOD: {rep['period_text']}", ""]
+    L += [f"Consolidated {rep['total_sheets']} branch sheet(s) + {SUMMARY_NAME}.", ""]
+    if rep.get("daily_dates"):
+        L += [f"Daily Paid-In sheets generated ({len(rep['daily_dates'])}): {', '.join(rep['daily_dates'])}", ""]
+
+    def block(title, items):
+        if items:
+            L.append(f"{title} ({len(items)})")
+            L.extend("  - " + i for i in items)
+            L.append("")
+
+    block("STATEMENTS WITH A DIFFERENT PERIOD - check these", rep["period_mismatch"])
+    block("STATEMENTS WITH NO READABLE PERIOD", rep["period_unknown"])
+    block("NEW BRANCHES DETECTED - not in branches.csv. Placed after the known branches, oldest to newest. "
+          "Fill in their Short code / Sheet name in branches_updated.csv", rep["new_branches"])
+    block("MATCHED BY ACCOUNT HOLDER (till number was not in branches.csv)", rep["matched_by_holder"])
+    block(f"UNIDENTIFIED SHEETS (no valid ID in {id_cell}; placed after new branches)", rep["unidentified"])
+    block("UNREADABLE FILES (not included)", rep["unreadable"])
+    block("DUPLICATES (ignored)", rep["duplicates"])
+    block("INACTIVE BRANCHES WITH A STATEMENT UPLOADED - update their Status in branches.csv", rep["inactive_with_statement"])
+    block("VALUE LABEL NOT FOUND (fell back to the fixed cell)", rep["label_missing"])
+    block("SHEETS WHERE THE SUMMARY VALUE CELL IS EMPTY (SUMMARY shows blank)", rep["empty_value"])
+    block("STATEMENT NOT YET UPLOADED (branch is in branches.csv)", rep["missing"])
+    block("INACTIVE BRANCHES (blank sheet kept)", rep["inactive"])
+    block("IGNORED SHEETS", rep["skipped"])
+    if not (rep["period_mismatch"] or rep["new_branches"] or rep["unidentified"] or rep["duplicates"]
+            or rep["unreadable"] or rep["label_missing"] or rep["period_unknown"]):
+        L.append("No new, unrecognised or mismatched statements.")
+    return "\n".join(L).rstrip() + "\n"
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("upload", help=".zip of workbooks (.xlsx/.xls), or a single workbook")
+    ap.add_argument("--branches", default=DEFAULT_CSV)
+    ap.add_argument("--id-cell", default=ID_CELL)
+    ap.add_argument("--value-cell", default=VALUE_CELL, help="fixed cell, used when the label is blank or not found")
+    ap.add_argument("--value-label", default=VALUE_LABEL, help='label to look for, e.g. "Total Paid In:" (blank = always use --value-cell)')
+    ap.add_argument("--out-dir", default=".")
+    a = ap.parse_args()
+    with open(a.upload, "rb") as f:
+        data = f.read()
+    xlsx, new_csv, rep = consolidate(os.path.basename(a.upload), data, load_branches(a.branches),
+                                     a.id_cell.upper(), a.value_cell.upper(), a.value_label)
+    stem = os.path.splitext(os.path.basename(a.upload))[0]
+    os.makedirs(a.out_dir, exist_ok=True)
+    p = os.path.join(a.out_dir, f"Consolidated_{stem}.xlsx")
+    open(p, "wb").write(xlsx)
+    open(os.path.join(a.out_dir, "branches_updated.csv"), "w", encoding="utf-8").write(new_csv)
+    text = format_report(rep, a.id_cell.upper(), a.value_cell.upper())
+    open(os.path.join(a.out_dir, f"Consolidation_report_{stem}.txt"), "w", encoding="utf-8").write(text)
+    print(text)
+    print("Saved:", p)
+
+
+if __name__ == "__main__":
+    main()
