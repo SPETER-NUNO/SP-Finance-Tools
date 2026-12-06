@@ -4,7 +4,8 @@ Branch workbook consolidator
 Takes a .zip (or a single .xlsx) containing branch sheets, identifies each sheet by the
 short code in ID_CELL, renames it using branches.csv, keeps the branch order of the CSV,
 and adds a SUMMARY sheet (pulling VALUE_CELL / VALUE_LABEL from every branch sheet),
-plus WITHDRAWN FOR ORGANIZATION ACCOUNT, MPESA TILL CHARGES, and TOTAL WITHDRAWN.
+plus WITHDRAWN FOR ORGANIZATION ACCOUNT, MPESA TILL CHARGES, and TOTAL WITHDRAWN
+(all shown as positive numbers).
 When statements span more than one day, also adds per-date sheets (DD.MM.YYYY) after SUMMARY
 with the same horizontal layout.
 
@@ -336,13 +337,13 @@ def _to_amount(v):
 
 def _extract_statement_metrics(ws):
     """
-    Scans transaction rows (from TX_START_ROW downward) and returns:
+    Scans transaction rows (from TX_START_ROW downward) and returns positive figures:
       - daily_paid_in: dict[date, float] summing Column F (Paid In) per calendar date
-      - org_withdrawn: float sum of withdrawn amounts (Column G) where Column D is
-        'Merchant Account to Organization Settlement Account'
-      - till_charges: float sum of all other withdrawn amounts (Column G)
-      - daily_org_withdrawn: dict[date, float]
-      - daily_till_charges: dict[date, float]
+      - org_withdrawn: positive float sum of withdrawn amounts (Column G) where Column D
+        contains 'Merchant Account to Organization Settlement Account'
+      - till_charges: positive float sum of all other withdrawn amounts (Column G)
+      - daily_org_withdrawn: dict[date, float] (positive)
+      - daily_till_charges: dict[date, float] (positive)
     """
     daily_paid_in = defaultdict(float)
     daily_org_withdrawn = defaultdict(float)
@@ -364,7 +365,7 @@ def _extract_statement_metrics(ws):
 
         if w_amt is not None and w_amt != 0.0:
             mag = abs(w_amt)
-            if desc == ORG_SETTLEMENT_DESC:
+            if desc == ORG_SETTLEMENT_DESC or ORG_SETTLEMENT_DESC in desc:
                 org_withdrawn += mag
                 if tx_date is not None:
                     daily_org_withdrawn[tx_date] += mag
@@ -653,8 +654,8 @@ def consolidate(upload_name, upload_bytes, branches, id_cell=ID_CELL, value_cell
                 put(sm, 4, col, f"='{q}'!{r['vcell']}", nf=NUM)
         put(sm, 5, col, short_note(r["note"]) or None, color="C00000")
         if r["has_statement"]:
-            put(sm, 6, col, r["org_withdrawn"], nf=NUM)
-            put(sm, 7, col, r["till_charges"], nf=NUM)
+            put(sm, 6, col, abs(float(r["org_withdrawn"] or 0.0)), nf=NUM)
+            put(sm, 7, col, abs(float(r["till_charges"] or 0.0)), nf=NUM)
             put(sm, 8, col, f"={clet}6+{clet}7", nf=NUM)
         else:
             put(sm, 6, col, None, nf=NUM)
@@ -705,8 +706,8 @@ def consolidate(upload_name, upload_bytes, branches, id_cell=ID_CELL, value_cell
                 col = first + n
                 clet = L(col)
                 amt = round(float(r.get("daily_paid_in", {}).get(d, 0.0)), 2)
-                d_org = round(float(r.get("daily_org_withdrawn", {}).get(d, 0.0)), 2)
-                d_chg = round(float(r.get("daily_till_charges", {}).get(d, 0.0)), 2)
+                d_org = round(abs(float(r.get("daily_org_withdrawn", {}).get(d, 0.0))), 2)
+                d_chg = round(abs(float(r.get("daily_till_charges", {}).get(d, 0.0))), 2)
 
                 put(dws, 2, col, d.strftime("%d/%m"), color="595959", size=9,
                     align=Alignment(horizontal="center"))
