@@ -449,8 +449,8 @@ def consolidate(upload_name, upload_bytes, branches, id_cell=ID_CELL, value_cell
     report["total_sheets"] = len(plan)
 
     # ------------------------------------------------------------ SUMMARY (always last)
-    # Layout copied from the reconciliation template: branches across, same sequence as branches.csv.
-    #   row 1 BRANCH | row 2 MPESA SALES (typed by you) | row 3 MPESA STATEMENT (filled here) | row 4 VARIANCE
+    # Layout from Mpesa_Statement_Report_Format.xlsx: period banner, period per branch, BRANCH header,
+    # MPESA STATEMENT (Total Paid in), Note. Branches across, same sequence as branches.csv.
     by_idx = {r["idx"]: r for r in summary_rows if r["idx"] is not None}
     cols = []
     for i, (code, name, till, holder, inactive) in enumerate(branches):
@@ -465,48 +465,55 @@ def consolidate(upload_name, upload_bytes, branches, id_cell=ID_CELL, value_cell
     sm = out.create_sheet(SUMMARY_NAME)
     FN = "Aptos Narrow"
     grey = PatternFill("solid", start_color="F2F2F2")
+    dark = PatternFill("solid", start_color="A6A6A6")
+    totfill = PatternFill("solid", start_color="D9D9D9")
     thin = Side(style="thin")
     box = Border(left=thin, right=thin, top=thin, bottom=thin)
-    NUM = "#,##0.00;(#,##0.00);-"
+    NUM = "#,##0.00;\\(#,##0.00\\);\\-"
     first, lastc = 2, 1 + len(cols)
     tc = lastc + 1                                   # TOTALS column
     L = get_column_letter
 
-    def put(row, col, value=None, fill=None, border=None, red=False, nf=None, bold=False):
+    def put(row, col, value=None, fill=None, border=None, color="000000", nf=None, bold=False, size=11, align=None):
         c = sm.cell(row=row, column=col, value=value)
-        c.font = Font(name=FN, size=11, color="FF0000" if red else "000000", bold=bold)
+        c.font = Font(name=FN, size=size, color=color, bold=bold)
         if fill: c.fill = fill
         if border: c.border = border
         if nf: c.number_format = nf
+        if align: c.alignment = align
         return c
 
-    put(1, 1, "BRANCH", grey, box)
-    put(2, 1, "MPESA SALES", None, box)
-    put(3, 1, "MPESA STATEMENT(Total Paid in)", None, box)
-    put(4, 1, "VARIANCE", grey, box)
-    for n, r in enumerate(cols):
-        col = first + n
-        h = put(1, col, r["name"], grey, box)
-        put(2, col, None, nf=NUM)
-        if r["sheet"]:
-            q = r["sheet"].replace("'", "''")
-            h.hyperlink = f"#'{q}'!A1"
-            if r["vcell"]:
-                put(3, col, f"='{q}'!{r['vcell']}", nf=NUM)
+    def short_note(note):
+        out_parts = []
+        for part in [p.strip() for p in note.split(";") if p.strip()]:
+            if part.startswith(("No statement", "INACTIVE")):
+                out_parts.append("Statement not included")
+            elif part.startswith("NEW"):
+                out_parts.append("New")
+            elif part.startswith("PERIOD DIFFERS"):
+                out_parts.append("Period differs")
+            elif part.startswith("UNIDENTIFIED"):
+                out_parts.append("Unidentified")
+            elif part.startswith("Marked INACTIVE"):
+                out_parts.append("Marked inactive - statement uploaded")
             else:
-                put(3, col, None, nf=NUM)
-        else:
-            put(3, col, None, nf=NUM)
-        put(4, col, f"={L(col)}2-{L(col)}3", grey, box, red=True, nf=NUM)
-    put(1, tc, "TOTALS", grey, box)
-    for row in (2, 3):
-        put(row, tc, f"=SUM({L(first)}{row}:{L(lastc)}{row})", None, box, nf=NUM)
-    put(4, tc, f"={L(tc)}2-{L(tc)}3", grey, box, red=True, nf=NUM)
+                out_parts.append(part)
+        return "; ".join(out_parts)
 
-    # information rows underneath (outside the template block)
-    small = Font(name=FN, size=9, color="595959")
-    sm.cell(row=6, column=1, value="STATEMENT PERIOD").font = small
-    sm.cell(row=7, column=1, value="NOTE").font = small
+    mid = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    # row 1: statement period banner (merged across the table)
+    put(1, 1, f"Statement period: {report['period_text']}", dark, bold=True,
+        align=Alignment(horizontal="left", vertical="center"))
+    for col in range(2, tc + 1):
+        sm.cell(row=1, column=col).fill = dark
+    sm.merge_cells(start_row=1, start_column=1, end_row=1, end_column=tc)
+    sm.row_dimensions[1].height = 28.5
+    # row 2: period per branch | row 3: BRANCH header | row 4: MPESA STATEMENT | row 5: Note
+    put(2, 1, "STATEMENT PERIOD", bold=True, size=10)
+    put(3, 1, "BRANCH", grey, box, align=mid)
+    put(4, 1, "MPESA STATEMENT(Total Paid in)", None, box)
+    put(5, 1, "Note", None, box)
+    sm.row_dimensions[3].height = 36.5
     for n, r in enumerate(cols):
         col = first + n
         p = r["period"]
@@ -516,23 +523,21 @@ def consolidate(upload_name, upload_bytes, branches, id_cell=ID_CELL, value_cell
                 txt = f"{p[0]:%d/%m/%y}-{p[1]:%d/%m/%y}"
         else:
             txt = None
-        c = sm.cell(row=6, column=col, value=txt)
-        c.font = Font(name=FN, size=9, color="FF0000" if not r["per_ok"] else "595959", bold=not r["per_ok"])
-        c.alignment = Alignment(horizontal="center")
-        note = r["note"].replace(" - not in branches.csv", "").replace("PERIOD DIFFERS from the other statements", "Period differs")
-        note = note.replace("INACTIVE - blank sheet, no statement expected", "Inactive")
-        note = note.replace("Marked INACTIVE in branches.csv but a statement was uploaded", "Marked inactive!")
-        if note.startswith("UNIDENTIFIED"):
-            note = "Unidentified"
-        c = sm.cell(row=7, column=col, value=note or None)
-        c.font = Font(name=FN, size=9, color="C00000" if note else "595959")
-        c.alignment = Alignment(horizontal="center", wrap_text=True, vertical="top")
-    sm.cell(row=9, column=1, value=f"Statement period: {report['period_text']}").font = Font(name=FN, size=10, bold=True)
+        put(2, col, txt, color="595959" if r["per_ok"] else "FF0000", bold=not r["per_ok"], size=9,
+            align=Alignment(horizontal="center"))
+        h = put(3, col, r["name"], grey, box, align=mid)
+        if r["sheet"]:
+            q = r["sheet"].replace("'", "''")
+            h.hyperlink = f"#'{q}'!A1"
+            if r["vcell"]:
+                put(4, col, f"='{q}'!{r['vcell']}", nf=NUM)
+        put(5, col, short_note(r["note"]) or None, color="C00000")
+    put(3, tc, "TOTALS", grey, box, align=mid)
+    put(4, tc, f"=SUM({L(first)}4:{L(lastc)}4)", totfill, box, nf=NUM)
     sm.column_dimensions["A"].width = 30
     for n, r in enumerate(cols):
         sm.column_dimensions[L(first + n)].width = max(14, min(len(str(r["name"])) + 3, 26))
     sm.column_dimensions[L(tc)].width = 16
-    sm.freeze_panes = "B2"
     out.calculation.fullCalcOnLoad = True
 
     buf = io.BytesIO()
