@@ -110,6 +110,10 @@ def _copy_template_fast(src, dst, style_cache: dict):
                     style_cache[key] = copy(dc._style)
 
 
+def _normalize_payments(payments: dict[str, float]) -> dict[str, float]:
+    return {k: round(float(v), 2) for k, v in sorted(payments.items()) if round(float(v), 2) != 0.0}
+
+
 def generate_branch_sales(
     upload_name: str,
     upload_bytes: bytes,
@@ -119,7 +123,14 @@ def generate_branch_sales(
     include_template_tab: bool = False,
 ):
     code_map = code_map or DEFAULT_CODE_MAPPING
-    rep = dict(dates=[], files_read=0, unmapped_codes=set(), unknown_stores=set(), unreadable=[])
+    rep = dict(
+        dates=[],
+        files_read=0,
+        unmapped_codes=set(),
+        unknown_stores=set(),
+        unreadable=[],
+        duplicate_stores=[],
+    )
 
     raw_files = []
     if upload_name.lower().endswith(".zip"):
@@ -133,61 +144,80 @@ def generate_branch_sales(
     else:
         raw_files.append((upload_name, upload_bytes))
 
+    # seen_store_entries[(tab, branch_name)] = (source_label, normalized_payments_dict)
+    seen_store_entries: dict[tuple[str, str], tuple[str, dict[str, float]]] = {}
     daily_data: dict[str, dict[str, dict[str, float]]] = {}
 
     for fname, fbytes in raw_files:
         try:
             wb_raw = load_workbook(io.BytesIO(fbytes), read_only=True, data_only=True)
-            ws_raw = wb_raw.active
-            rows_iter = ws_raw.iter_rows(values_only=True)
-            headers = [str(h or "").strip() for h in next(rows_iter, ())]
-            if "Date Filter" not in headers or "Code" not in headers:
-                rep["unreadable"].append(f"{fname}: missing 'Date Filter' or 'Code' column")
-                wb_raw.close()
-                continue
-
-            date_idx = headers.index("Date Filter")
-            code_idx = headers.index("Code")
-            desc_idx = headers.index("Description") if "Description" in headers else None
-            meta_cols = {
-                "Date Filter", "Rounding Factor", "Analysis Option",
-                "View by", "View as", "Code", "Description",
-            }
-
-            store_col_indices = []
-            for idx, col_name in enumerate(headers):
-                up = col_name.upper()
-                if up in store_map:
-                    store_col_indices.append((idx, store_map[up]))
-                elif col_name and col_name not in meta_cols:
-                    rep["unknown_stores"].add(col_name)
-
-            for row in rows_iter:
-                if len(row) <= max(date_idx, code_idx) or row[date_idx] is None or row[code_idx] is None:
-                    continue
-                try:
-                    code = int(float(row[code_idx]))
-                except (ValueError, TypeError):
+            for ws_raw in wb_raw.worksheets:
+                src_label = f"{fname} > {ws_raw.title}" if len(wb_raw.worksheets) > 1 else fname
+                rows_iter = ws_raw.iter_rows(values_only=True)
+                headers = [str(h or "").strip() for h in next(rows_iter, ())]
+                if "Date Filter" not in headers or "Code" not in headers:
                     continue
 
-                row_total = sum(
-                    float(row[idx]) for idx, _ in store_col_indices
-                    if idx < len(row) and isinstance(row[idx], (int, float))
-                )
-                target_label = code_map.get(code)
-                if not target_label:
-                    if row_total != 0:
-                        desc = str(row[desc_idx]).strip() if desc_idx is not None and desc_idx < len(row) else ""
-                        rep["unmapped_codes"].add(f"Code {code} ({desc}) = {row_total:,.0f}")
-                    continue
+                date_idx = headers.index("Date Filter")
+                code_idx = headers.index("Code")
+                desc_idx = headers.index("Description") if "Description" in headers else None
+                meta_cols = {
+                    "Date Filter", "Rounding Factor", "Analysis Option",
+                    "View by", "View as", "Code", "Description",
+                }
 
-                tab = _fmt_tab_date(row[date_idx])
-                tab_bucket = daily_data.setdefault(tab, {})
-                for idx, branch_name in store_col_indices:
-                    val = row[idx] if idx < len(row) else 0
-                    if isinstance(val, (int, float)) and val != 0:
-                        b_bucket = tab_bucket.setdefault(branch_name, {})
-                        b_bucket[target_label] = b_bucket.get(target_label, 0.0) + float(val)
+                store_col_indices = []
+                for idx, col_name in enumerate(headers):
+                    up = col_name.upper()
+                    if up in store_map:
+                        store_col_indices.append((idx, store_map[up]))
+                    elif col_name and col_name not in meta_cols:
+                        rep["unknown_stores"].add(col_name)
+
+                # Collect per-(tab, branch) values inside this sheet first
+                sheet_branch_data: dict[tuple[str, str], dict[str, float]] = {}
+
+                for row in rows_iter:
+                    if len(row) <= max(date_idx, code_idx) or row[date_idx] is None or row[code_idx] is None:
+                        continue
+                    try:
+                        code = int(float(row[code_idx]))
+                    except (ValueError, TypeError):
+                        continue
+
+                    row_total = sum(
+                        float(row[idx]) for idx, _ in store_col_indices
+                        if idx < len(row) and isinstance(row[idx], (int, float))
+                    )
+                    target_label = code_map.get(code)
+                    if not target_label:
+                        if row_total != 0:
+                            desc = str(row[desc_idx]).strip() if desc_idx is not None and desc_idx < len(row) else ""
+                            rep["unmapped_codes"].add(f"Code {code} ({desc}) = {row_total:,.0f}")
+                        continue
+
+                    tab = _fmt_tab_date(row[date_idx])
+                    for idx, branch_name in store_col_indices:
+                        val = row[idx] if idx < len(row) else 0
+                        if isinstance(val, (int, float)) and val != 0:
+                            b_bucket = sheet_branch_data.setdefault((tab, branch_name), {})
+                            b_bucket[target_label] = b_bucket.get(target_label, 0.0) + float(val)
+
+                # Deduplicate per (tab, branch_name) across files/sheets: take only one sheet's values
+                for (tab, branch_name), payments in sheet_branch_data.items():
+                    norm_payments = _normalize_payments(payments)
+                    key = (tab, branch_name)
+                    if key in seen_store_entries:
+                        first_src, first_payments = seen_store_entries[key]
+                        is_same = first_payments == norm_payments
+                        status = "identical — kept first only" if is_same else "DIFFERENT — kept first only"
+                        rep["duplicate_stores"].append(
+                            f"{tab} | {branch_name}: duplicate in {src_label} vs {first_src} ({status})"
+                        )
+                        continue
+
+                    seen_store_entries[key] = (src_label, norm_payments)
+                    daily_data.setdefault(tab, {})[branch_name] = norm_payments
 
             wb_raw.close()
             rep["files_read"] += 1
