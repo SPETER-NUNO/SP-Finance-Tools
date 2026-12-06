@@ -1,10 +1,11 @@
 import os
 import urllib.parse
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 import streamlit as st
 import consolidate as C
 import branch_sales as BS
+import voucher_printer as VP
 
 st.set_page_config(
     page_title="SSP Finance Tools",
@@ -63,6 +64,8 @@ if "mpesa_result" not in st.session_state:
     st.session_state.mpesa_result = None
 if "sales_result" not in st.session_state:
     st.session_state.sales_result = None
+if "voucher_result" not in st.session_state:
+    st.session_state.voucher_result = None
 
 load_css()
 
@@ -112,22 +115,22 @@ if st.session_state.active_tool is None:
     with hero_right:
         st.markdown(HERO_CURVES_SVG, unsafe_allow_html=True)
 
-    left_col, right_col = st.columns([1.15, 1.35], gap="large")
+    left_col, right_col = st.columns([1.1, 1.4], gap="large")
     with left_col:
         st.markdown(
             '<div class="ssp-benefits-card"><div class="ssp-benefits-title">Why Use SSP Finance Tools?</div>'
             '<ul class="ssp-benefit-list">'
-            "<li><strong>Efficiency:</strong> Consolidates multi-branch statements and daily POS exports in seconds.</li>"
-            "<li><strong>Time Saving:</strong> Eliminates manual copy-pasting, sheet renaming, and formula re-entry.</li>"
+            "<li><strong>Efficiency:</strong> Consolidates multi-branch statements, daily POS exports, and payment vouchers in seconds.</li>"
+            "<li><strong>Time Saving:</strong> Eliminates manual copy-pasting, sheet renaming, and voucher typing.</li>"
             "<li><strong>Data Accuracy:</strong> Deduplicates repeated store entries and flags unmapped POS codes automatically.</li>"
-            "<li><strong>Audit Clarity:</strong> Produces consistent summary sheets, totals, and exception logs every run.</li>"
+            "<li><strong>Audit Clarity:</strong> Produces consistent summary sheets, totals, and print-ready vouchers every run.</li>"
             "</ul>" + BENEFITS_CURVES_SVG + "</div>",
             unsafe_allow_html=True,
         )
 
     with right_col:
         st.markdown("#### Select a Tool")
-        h_col1, h_col2 = st.columns(2, vertical_alignment="center")
+        h_col1, h_col2, h_col3 = st.columns(3, vertical_alignment="center")
         with h_col1:
             st.markdown(
                 '<div class="ssp-tool-header"><span class="ssp-tool-circle">📒</span>'
@@ -140,8 +143,14 @@ if st.session_state.active_tool is None:
                 '<span class="ssp-tool-label">Branch Sales Report Builder</span></div>',
                 unsafe_allow_html=True,
             )
+        with h_col3:
+            st.markdown(
+                '<div class="ssp-tool-header"><span class="ssp-tool-circle">🧾</span>'
+                '<span class="ssp-tool-label">Payment Voucher Printer</span></div>',
+                unsafe_allow_html=True,
+            )
 
-        b_col1, b_col2 = st.columns(2)
+        b_col1, b_col2, b_col3 = st.columns(3)
         with b_col1:
             if st.button("Open M-Pesa Consolidator", key="select_tool_mpesa", type="primary", use_container_width=True):
                 st.session_state.active_tool = "mpesa"
@@ -149,6 +158,10 @@ if st.session_state.active_tool is None:
         with b_col2:
             if st.button("Open Branch Sales Builder", key="select_tool_sales", type="primary", use_container_width=True):
                 st.session_state.active_tool = "sales"
+                st.rerun()
+        with b_col3:
+            if st.button("Open Voucher Printer", key="select_tool_vouchers", type="primary", use_container_width=True):
+                st.session_state.active_tool = "vouchers"
                 st.rerun()
 
     st.divider()
@@ -362,3 +375,96 @@ else:
                 )
             for err in srep["unreadable"]:
                 st.error(err)
+
+    elif st.session_state.active_tool == "vouchers":
+        st.markdown(
+            '<div class="ssp-tool-banner"><div class="ssp-tool-banner-title">🧾 Payment Voucher Printer</div>'
+            '<div class="ssp-tool-banner-sub">Populate 2-up Jaza payment vouchers directly from your supplier payment schedule.</div></div>',
+            unsafe_allow_html=True,
+        )
+
+        with st.expander("Voucher Settings (Optional)", expanded=False):
+            v1, v2, v3 = st.columns(3)
+            voucher_date = v1.date_input("Voucher Date", value=date.today(), key="voucher_date_input")
+            processed_by = v2.text_input("Processed By", value=VP.DEFAULT_PROCESSED_BY, key="voucher_processed_by")
+            bottom_offset = v3.number_input(
+                "Bottom Voucher Y-Offset",
+                value=float(VP.BOTTOM_OFFSET),
+                step=0.5,
+                key="voucher_bottom_offset",
+            )
+            tpl_pdf_up = st.file_uploader(
+                "Override Voucher Template (.pdf)",
+                type=["pdf"],
+                key="voucher_tpl_override",
+            )
+
+        suppliers_upload = st.file_uploader(
+            "Upload Supplier Schedule (.xlsx, .xls, or .csv)",
+            type=["xlsx", "xls", "csv"],
+            key="voucher_schedule_upload",
+        )
+
+        v_act1, v_act2, _ = st.columns([1.8, 2.2, 2.0])
+        with v_act1:
+            run_vouchers = st.button(
+                "Generate Payment Vouchers",
+                type="primary",
+                key="btn_generate_vouchers",
+                disabled=suppliers_upload is None,
+                use_container_width=True,
+            )
+
+        if run_vouchers and suppliers_upload:
+            try:
+                if tpl_pdf_up is not None:
+                    tpl_bytes = tpl_pdf_up.getvalue()
+                elif os.path.exists(VP.DEFAULT_TEMPLATE):
+                    tpl_bytes = read_disk_bytes(VP.DEFAULT_TEMPLATE)
+                else:
+                    raise FileNotFoundError(
+                        "template.pdf was not found in the app directory. Please upload it under Voucher Settings."
+                    )
+
+                with st.spinner("Generating payment vouchers PDF..."):
+                    pdf_bytes, vrep = VP.generate_vouchers(
+                        suppliers_upload.name,
+                        suppliers_upload.getvalue(),
+                        tpl_bytes,
+                        voucher_date=voucher_date,
+                        processed_by=processed_by,
+                        bottom_offset=bottom_offset,
+                    )
+
+                st.session_state.voucher_result = {
+                    "pdf": pdf_bytes,
+                    "vrep": vrep,
+                    "filename": f"Jaza_Vouchers_{voucher_date.strftime('%Y-%m-%d')}.pdf",
+                }
+            except Exception as e:
+                st.session_state.voucher_result = None
+                st.error(f"Error generating vouchers: {e}")
+
+        vres = st.session_state.voucher_result
+        with v_act2:
+            if vres is not None:
+                st.download_button(
+                    "Download Vouchers PDF",
+                    vres["pdf"],
+                    vres["filename"],
+                    "application/pdf",
+                    key="dl_vouchers_pdf",
+                    use_container_width=True,
+                )
+
+        if vres is not None:
+            vrep = vres["vrep"]
+            st.success(
+                f"Done: Created {vres['filename']} with {vrep['voucher_count']} voucher(s) "
+                f"across {vrep['page_count']} page(s)."
+            )
+            m1, m2, m3, m4 = st.columns(4)
+            m1.metric("Vouchers", vrep["voucher_count"])
+            m2.metric("Pages (2-up)", vrep["page_count"])
+            m3.metric("Total Payable", f"KES {vrep['total_payable']:,.2f}")
+            m4.metric("Total 2% W/Tax", f"KES {vrep['total_wtax']:,.2f}")
