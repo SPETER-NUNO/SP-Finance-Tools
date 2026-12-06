@@ -11,7 +11,13 @@ Command line:
 """
 import argparse, csv, io, os, re, sys, zipfile
 from copy import copy
+from collections import Counter
 from datetime import datetime
+
+try:
+    import xlrd  # only needed for old .xls files
+except ImportError:  # pragma: no cover
+    xlrd = None
 
 from openpyxl import Workbook, load_workbook
 from openpyxl.comments import Comment
@@ -21,16 +27,33 @@ from openpyxl.utils import get_column_letter
 # ---------------------------------------------------------------- settings
 ID_CELL = "B2"            # cell holding the branch short code on every branch sheet
 VALUE_CELL = "H6"         # cell pulled into the SUMMARY sheet
+VALUE_LABEL = "Total Paid In:"  # if set, the value is the cell to the RIGHT of this label (rows 1-10); VALUE_CELL is the fallback
 SUMMARY_NAME = "SUMMARY"  # always the last sheet
 SKIP_SHEETS = {"summary"} # sheets in the upload that are ignored (case-insensitive)
-CODE_PATTERN = re.compile(r"^[A-Z]{1,4}\d{1,4}[A-Z]?$")  # what a short code looks like, e.g. J037, WH01N
+HOLDER_CELL = "B1"        # account-holder name (used to name unmapped sheets); only used if A1 says "Account Holder"
+CODE_PATTERN = re.compile(r"^(?=.*\d)[A-Z0-9][A-Z0-9_-]{0,19}$")  # what an ID looks like: J037, WH01N, 1270226
 DEFAULT_CSV = os.path.join(os.path.dirname(os.path.abspath(__file__)), "branches.csv")
 FONT = "Arial"
 # -------------------------------------------------------------------------
 
 
+def _hkey(text):
+    """Account-holder text -> comparable key (ignores case, spaces, dashes, punctuation)."""
+    return re.sub(r"[^a-z0-9]+", "", str(text or "").lower())
+
+
 def load_branches(csv_source):
-    """Returns ordered list of (code, sheet_name). Accepts a path or text/bytes."""
+    """
+    Returns ordered list of (code, sheet_name, till, holder, inactive).
+      column 1  Short code       (e.g. J001)                      optional if till is given
+      column 2  Sheet name       (name the sheet will get)
+      column 3  Till number      (value found in cell B2)         optional
+      column 4  Account holder   (e.g. Jaza - Mesora)             optional; used to recognise a statement
+                                                                  whose till number is not in the CSV yet
+      column 5  Status           blank = active, "Inactive" = branch not trading: a blank sheet is kept
+    A sheet matches a row if its ID cell equals the short code OR the till number, or else if its
+    account holder equals the row's account holder.
+    """
     if isinstance(csv_source, bytes):
         text = csv_source.decode("utf-8-sig")
     elif os.path.exists(str(csv_source)):
@@ -39,21 +62,26 @@ def load_branches(csv_source):
     else:
         text = str(csv_source)
     rows, seen = [], set()
-    for r in csv.reader(io.StringIO(text)):
-        if len(r) < 2:
+    for i, r in enumerate(csv.reader(io.StringIO(text))):
+        r = [x.strip() for x in r] + [""] * 5
+        if i == 0 and r[0].lower().replace(" ", "") in ("shortcode", "code"):
             continue
-        code, name = r[0].strip().upper(), r[1].strip()
-        if not code or code in ("SHORT CODE", "SHORTCODE", "CODE"):
+        code, name, till, holder = r[0].upper(), r[1], r[2].upper(), r[3]
+        inactive = r[4].lower().startswith("inactive")
+        keys = {k for k in (code, till) if k}
+        if not keys or keys & seen:
             continue
-        if code in seen:
-            continue
-        seen.add(code)
-        rows.append((code, name or code))
+        seen |= keys
+        rows.append((code, name, till, holder, inactive))
     return rows
 
 
 def _norm(v):
-    return "" if v is None else str(v).strip().upper()
+    if v is None or isinstance(v, (datetime,)):
+        return ""
+    if isinstance(v, float) and v.is_integer():
+        v = int(v)
+    return str(v).strip().upper()
 
 
 def _safe_title(name, used):
@@ -68,8 +96,84 @@ def _safe_title(name, used):
     return name
 
 
-def _collect_sheets(upload_name, upload_bytes):
-    """Yields dicts: {src_file, src_sheet, ws, age} for every sheet in the upload."""
+def _xls_sheets(data):
+    """Reads an old .xls file with xlrd and returns [(sheet_name, openpyxl worksheet)]."""
+    if xlrd is None:
+        raise RuntimeError("the 'xlrd' package is needed to read .xls files (pip install xlrd)")
+    book = xlrd.open_workbook(file_contents=data, formatting_info=True)
+    wb = Workbook()
+    out, style_cache = [], {}
+    for i, sh in enumerate(book.sheets()):
+        ws = wb.active if i == 0 else wb.create_sheet()
+        ws.title = sh.name[:31] or f"Sheet{i + 1}"
+        for r in range(sh.nrows):
+            for c in range(sh.ncols):
+                t, v = sh.cell_type(r, c), sh.cell_value(r, c)
+                if t in (xlrd.XL_CELL_EMPTY, xlrd.XL_CELL_BLANK) or (t == xlrd.XL_CELL_TEXT and v == ""):
+                    continue
+                if t == xlrd.XL_CELL_DATE:
+                    v = xlrd.xldate_as_datetime(v, book.datemode)
+                elif t == xlrd.XL_CELL_BOOLEAN:
+                    v = bool(v)
+                elif t == xlrd.XL_CELL_ERROR:
+                    v = xlrd.error_text_from_code.get(v, "#ERROR")
+                cell = ws.cell(row=r + 1, column=c + 1, value=v)
+                xi = sh.cell_xf_index(r, c)
+                if xi not in style_cache:
+                    xf = book.xf_list[xi]
+                    f = book.font_list[xf.font_index]
+                    fmt = book.format_map[xf.format_key].format_str
+                    style_cache[xi] = (Font(name=f.name, size=(f.height or 200) / 20,
+                                            bold=bool(f.bold), italic=bool(f.italic)), fmt)
+                font, fmt = style_cache[xi]
+                cell.font = copy(font)
+                if fmt and fmt != "General":
+                    cell.number_format = fmt
+        for col, ci in sh.colinfo_map.items():
+            d = ws.column_dimensions[get_column_letter(col + 1)]
+            d.width = ci.width / 256
+            d.hidden = bool(ci.hidden)
+        for rlo, rhi, clo, chi in sh.merged_cells:
+            ws.merge_cells(start_row=rlo + 1, end_row=rhi, start_column=clo + 1, end_column=chi)
+        out.append(ws)
+    return out
+
+
+_NUM = re.compile(r"^-?(0|[1-9]\d{0,14})(\.\d+)?$")
+
+
+def _csv_sheet(data, name):
+    """Reads a .csv statement into an openpyxl worksheet. Numeric text below the header block becomes numbers."""
+    for enc in ("utf-8-sig", "cp1252", "latin-1"):
+        try:
+            text = data.decode(enc)
+            break
+        except UnicodeDecodeError:
+            continue
+    wb = Workbook()
+    ws = wb.active
+    ws.title = (os.path.splitext(name)[0] or "Sheet")[:31]
+    for r, row in enumerate(csv.reader(io.StringIO(text, newline=""))):
+        for c, v in enumerate(row):
+            v = v.strip()
+            if v == "":
+                continue
+            cell = ws.cell(row=r + 1, column=c + 1)
+            if r >= 5 and _NUM.match(v):          # rows 1-5 are the header block (IDs, dates): keep as text
+                cell.value = float(v) if "." in v else int(v)
+                cell.number_format = "#,##0.00"
+            else:
+                cell.value = v
+        if r == 4:  # make the header-block labels easy to read
+            pass
+    for col, w in zip("ABCDEFGHIJKLMN", (18, 24, 20, 40, 18, 14, 14, 14, 12, 30, 34, 20, 10, 10)):
+        ws.column_dimensions[col].width = w
+    return [ws]
+
+
+def _collect_sheets(upload_name, upload_bytes, report):
+    """Returns list of dicts: {src_file, src_sheet, ws, age, pos, n_in_file} for every sheet in the upload."""
+    EXT = (".xlsx", ".xlsm", ".xls", ".csv")
     files = []  # (display name, bytes, age)
     if upload_name.lower().endswith(".zip"):
         with zipfile.ZipFile(io.BytesIO(upload_bytes)) as z:
@@ -77,17 +181,26 @@ def _collect_sheets(upload_name, upload_bytes):
                 n = info.filename
                 base = os.path.basename(n)
                 if (info.is_dir() or "__MACOSX" in n or base.startswith("~$")
-                        or not base.lower().endswith((".xlsx", ".xlsm"))):
+                        or not base.lower().endswith(EXT)):
                     continue
-                age = datetime(*info.date_time).timestamp()
-                files.append((n, z.read(info), age))
+                files.append((n, z.read(info), datetime(*info.date_time).timestamp()))
     else:
         files.append((upload_name, upload_bytes, 0))
     out, pos = [], 0
     for fname, data, age in files:
-        wb = load_workbook(io.BytesIO(data))
-        for ws in wb.worksheets:
-            out.append(dict(src_file=fname, src_sheet=ws.title, ws=ws, age=age, pos=pos))
+        try:
+            if fname.lower().endswith(".csv"):
+                wss = _csv_sheet(data, os.path.basename(fname))
+            elif fname.lower().endswith(".xls"):
+                wss = _xls_sheets(data)
+            else:
+                wss = load_workbook(io.BytesIO(data)).worksheets
+        except Exception as e:  # unreadable / corrupt file
+            report["unreadable"].append(f"{os.path.basename(fname)}: {e}")
+            continue
+        for ws in wss:
+            out.append(dict(src_file=os.path.basename(fname), src_sheet=ws.title, ws=ws,
+                            age=age, pos=pos, n_in_file=len(wss)))
             pos += 1
     return out
 
@@ -129,110 +242,255 @@ def _copy_sheet(src, dst, style_cache):
         dst.sheet_properties.tabColor = copy(src.sheet_properties.tabColor)
 
 
-def consolidate(upload_name, upload_bytes, branches, id_cell=ID_CELL, value_cell=VALUE_CELL):
+def _holder(ws):
+    """Account-holder name from the export header (A1 = 'Account Holder:', B1 = name)."""
+    try:
+        if str(ws["A1"].value or "").lower().startswith("account holder"):
+            return str(ws[HOLDER_CELL].value or "").strip()
+    except Exception:
+        pass
+    return ""
+
+
+def _same_content(a, b):
+    """Compare the transaction table only (row 7 down), ignoring header details like report time."""
+    ra = [tuple(r) for r in a.iter_rows(min_row=7, values_only=True)]
+    rb = [tuple(r) for r in b.iter_rows(min_row=7, values_only=True)]
+    return ra == rb
+
+
+def _find_value_cell(ws, label, fallback):
+    """Returns (cell coordinate, found_by_label)."""
+    if label:
+        want = label.strip().lower().rstrip(":")
+        for row in ws.iter_rows(min_row=1, max_row=10):
+            for c in row:
+                if isinstance(c.value, str) and c.value.strip().lower().rstrip(":") == want:
+                    return ws.cell(row=c.row, column=c.column + 1).coordinate, True
+    return fallback, False
+
+
+_DATE_FORMATS = ("%d-%m-%Y %H:%M:%S", "%d-%m-%Y %H:%M", "%d-%m-%y %H:%M:%S", "%d-%m-%y %H:%M", "%d-%m-%Y", "%d-%m-%y",
+                 "%d/%m/%Y %H:%M:%S", "%d/%m/%Y %H:%M", "%d/%m/%y %H:%M:%S", "%d/%m/%y %H:%M", "%d/%m/%Y", "%d/%m/%y",
+                 "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d")
+
+
+def _to_date(v):
+    if isinstance(v, datetime):
+        return v.date()
+    if isinstance(v, str):
+        for f in _DATE_FORMATS:
+            try:
+                return datetime.strptime(v.strip(), f).date()
+            except ValueError:
+                pass
+    return None
+
+
+def _period(ws):
+    """(from_date, to_date) read from the 'Time Period: From <date> To <date>' header row, else None."""
+    for row in ws.iter_rows(min_row=1, max_row=10):
+        if str(row[0].value or "").strip().lower().startswith("time period"):
+            vals = [c.value for c in row]
+            lows = [str(v).strip().lower() if isinstance(v, str) else "" for v in vals]
+            try:
+                d1 = _to_date(vals[lows.index("from") + 1])
+                d2 = _to_date(vals[lows.index("to") + 1])
+            except (ValueError, IndexError):
+                return None
+            return (d1, d2) if d1 and d2 else None
+    return None
+
+
+def _fmt_period(p):
+    if not p:
+        return "not found"
+    f = lambda d: d.strftime("%d %b %Y")
+    return f(p[0]) if p[0] == p[1] else f"{f(p[0])} to {f(p[1])}"
+
+
+def consolidate(upload_name, upload_bytes, branches, id_cell=ID_CELL, value_cell=VALUE_CELL, value_label=VALUE_LABEL):
     """
     Returns (xlsx_bytes, updated_branches_csv_text, report_dict).
-    branches: ordered list of (code, sheet_name).
+    branches: ordered list from load_branches().
     """
-    known = {code: name for code, name in branches}
-    sheets = _collect_sheets(upload_name, upload_bytes)
+    report = dict(total_sheets=0, new_branches=[], unidentified=[], duplicates=[], missing=[],
+                  skipped=[], empty_value=[], unreadable=[], renamed=[], label_missing=[],
+                  period_text="", period_mismatch=[], period_unknown=[],
+                  matched_by_holder=[], inactive=[], inactive_with_statement=[])
+    keymap, holdermap = {}, {}
+    for i, (code, name, till, holder, inactive) in enumerate(branches):
+        for k in (code, till):
+            if k:
+                keymap[k] = i
+        if holder and _hkey(holder) not in holdermap:
+            holdermap[_hkey(holder)] = i
 
-    report = dict(total_sheets=0, new_branches=[], unidentified=[], duplicates=[],
-                  missing=[], skipped=[], empty_value=[], renamed=[])
+    sheets = []
+    for s in _collect_sheets(upload_name, upload_bytes, report):
+        if s["src_sheet"].strip().lower() in SKIP_SHEETS:
+            report["skipped"].append(f'{s["src_file"]} > {s["src_sheet"]}')
+        else:
+            sheets.append(s)
+    for s in sheets:
+        s["period"] = _period(s["ws"])
+    counts = Counter(s["period"] for s in sheets if s["period"])
+    major = counts.most_common(1)[0][0] if counts else None
+
     identified, new, unidentified = {}, [], []
+    fill_till, fill_holder = {}, {}
 
     for s in sheets:
-        if s["src_sheet"].strip().lower() in SKIP_SHEETS:
-            report["skipped"].append(f'{s["src_file"]} › {s["src_sheet"]}')
-            continue
         raw = s["ws"][id_cell].value
-        code = _norm(raw)
-        s["code"] = code
-        if not CODE_PATTERN.match(code):
-            s["why"] = ("cell " + id_cell + " is empty") if not code else \
-                       f"cell {id_cell} holds '{raw}', which is not a short code"
+        ident = _norm(raw)
+        s["id"], s["holder"] = ident, _holder(s["ws"])
+        label = f'{s["src_file"]}' + (f' > {s["src_sheet"]}' if s["n_in_file"] > 1 else "")
+        s["label"] = label
+        valid = bool(CODE_PATTERN.match(ident))
+        idx, by_holder = (keymap.get(ident) if valid else None), False
+        if idx is None and s["holder"] and _hkey(s["holder"]) in holdermap:
+            idx, by_holder = holdermap[_hkey(s["holder"])], True
+        if idx is None and not valid:
+            s["why"] = (f"cell {id_cell} is empty" if not ident
+                        else f"cell {id_cell} holds '{raw}', which is not a valid ID")
             unidentified.append(s)
-        elif code in known:
-            if code in identified:
-                report["duplicates"].append(
-                    f'{code}: "{s["src_sheet"]}" ({s["src_file"]}) ignored - already used by '
-                    f'"{identified[code]["src_sheet"]}" ({identified[code]["src_file"]})')
+            continue
+        first = identified.get(idx) if idx is not None else next((n for n in new if n["id"] == ident), None)
+        if first is not None:
+            keep, drop = first, s
+            if major and s["period"] == major and first["period"] != major:   # prefer the statement with the usual period
+                keep, drop = s, first
+                if idx is not None:
+                    identified[idx] = s
+                else:
+                    new[new.index(first)] = s
+            if _same_content(keep["ws"], drop["ws"]):
+                why = "identical transactions"
             else:
-                identified[code] = s
+                why = (f'DIFFERENT transactions - kept period {_fmt_period(keep["period"])} ({keep["ws"].max_row} rows), '
+                       f'ignored period {_fmt_period(drop["period"])} ({drop["ws"].max_row} rows); check which one you want')
+            report["duplicates"].append(f'{ident or s["holder"]}: {drop["label"]} ignored - same branch as {keep["label"]} ({why})')
+        elif idx is not None:
+            identified[idx] = s
+            if by_holder and valid:
+                report["matched_by_holder"].append(
+                    f'{branches[idx][1]}: matched by account holder "{s["holder"]}" - till number {ident} added to branches_updated.csv')
+                fill_till[idx] = ident
+            if not branches[idx][3] and s["holder"]:
+                fill_holder[idx] = s["holder"]
+            if not branches[idx][2] and valid and idx not in fill_till:
+                fill_till[idx] = ident
         else:
-            if any(n["code"] == code for n in new):
-                report["duplicates"].append(f'{code}: duplicate new-branch sheet "{s["src_sheet"]}" ignored')
-            else:
-                new.append(s)
+            new.append(s)
 
     # oldest -> newest (file date in the zip, then position in the upload)
     new.sort(key=lambda s: (s["age"], s["pos"]))
     unidentified.sort(key=lambda s: (s["age"], s["pos"]))
 
-    plan = []  # (code, sheet title wanted, source, status)
-    for code, name in branches:
-        if code in identified:
-            plan.append((code, name, identified[code], ""))
+    plan = []  # (short code, id, sheet title wanted, source or None, status notes)
+    for i, (code, name, till, holder, inactive) in enumerate(branches):
+        title = name or holder or code or till
+        if i in identified:
+            s = identified[i]
+            note = "Marked INACTIVE in branches.csv but a statement was uploaded" if inactive else ""
+            if inactive:
+                report["inactive_with_statement"].append(title)
+            plan.append((code, s["id"], title, s, note))
+        elif inactive:
+            plan.append((code, till, title, None, "INACTIVE - blank sheet, no statement expected"))
+            report["inactive"].append(title)
         else:
-            report["missing"].append(f"{code} - {name}")
+            exp = f' (expected account holder: {holder})' if holder else ""
+            report["missing"].append(f"{code or till} - {title}{exp}")
     for s in new:
-        plan.append((s["code"], s["code"], s, "NEW - not in branches.csv"))
-        report["new_branches"].append(
-            f'{s["code"]} (sheet "{s["src_sheet"]}" in {s["src_file"]}) - add it to branches.csv with its proper name')
+        plan.append(("", s["id"], s["holder"] or s["id"], s, "NEW - not in branches.csv"))
+        report["new_branches"].append(f'{s["id"]} - {s["holder"] or "(no account holder)"}  [{s["label"]}]')
     for s in unidentified:
-        plan.append(("?", s["src_sheet"], s, "UNIDENTIFIED - " + s["why"]))
-        report["unidentified"].append(f'"{s["src_sheet"]}" in {s["src_file"]}: {s["why"]}')
+        title = s["src_sheet"] if s["n_in_file"] > 1 else os.path.splitext(s["src_file"])[0]
+        plan.append(("", "", title, s, "UNIDENTIFIED - " + s["why"]))
+        report["unidentified"].append(f'{s["label"]}: {s["why"]}')
+
+    # ---- statement period check (statements that go into the workbook)
+    included = [p for p in plan if p[3] is not None]
+    if major:
+        n_ok = sum(1 for p in included if p[3]["period"] == major)
+        report["period_text"] = f"{_fmt_period(major)}  ({n_ok} of {len(included)} statements)"
+    else:
+        report["period_text"] = "could not be read from the statements"
 
     out = Workbook()
     out.remove(out.active)
     used = {SUMMARY_NAME.lower()}
     summary_rows = []
-    for code, title, s, status in plan:
+    for code, ident, title, s, note in plan:
         title = _safe_title(title, used)
         ws = out.create_sheet(title)
-        _copy_sheet(s["ws"], ws, s.setdefault("_cache", {}))
-        if s["src_sheet"] != title:
-            report["renamed"].append(f'{s["src_sheet"]} -> {title}')
-        if s["ws"][value_cell].value in (None, ""):
-            report["empty_value"].append(f"{title}: {value_cell} is empty")
-        summary_rows.append((code, title, status))
+        per, vcell = "", None
+        if s is None:                       # inactive branch: keep its place with a blank sheet
+            ws.sheet_properties.tabColor = "BFBFBF"
+        else:
+            _copy_sheet(s["ws"], ws, s.setdefault("_cache", {}))
+            vcell, by_label = _find_value_cell(s["ws"], value_label, value_cell)
+            if value_label and not by_label:
+                report["label_missing"].append(f'{title}: label "{value_label}" not found, used {vcell}')
+            if s["ws"][vcell].value in (None, ""):
+                report["empty_value"].append(f"{title}: {vcell} is empty")
+            if s["period"] is None:
+                report["period_unknown"].append(f'{title}: no "Time Period" found in the statement  [{s["label"]}]')
+                per = "not found"
+            else:
+                per = _fmt_period(s["period"])
+                if major and s["period"] != major:
+                    report["period_mismatch"].append(f'{title}: {per}  (others: {_fmt_period(major)})  [{s["label"]}]')
+                    note = (note + "; " if note else "") + "PERIOD DIFFERS from the other statements"
+        summary_rows.append((code, title, ident, vcell, per, note))
     report["total_sheets"] = len(plan)
 
-    # ------------------------------------------------------------ SUMMARY (last)
+    # ------------------------------------------------------------ SUMMARY (always last)
     sm = out.create_sheet(SUMMARY_NAME)
     head_fill = PatternFill("solid", start_color="1F3864")
     thin = Side(style="thin", color="BFBFBF")
-    headers = ["Short code", "Branch (sheet)", f"Value ({value_cell})", "Note"]
+    value_head = value_label.strip().rstrip(":") if value_label else f"Value ({value_cell})"
+    headers = ["Short code", "Branch (sheet)", f"ID in {id_cell}", value_head, "Source cell", "Statement period", "Note"]
+    NC = len(headers)
     for i, h in enumerate(headers, 1):
         c = sm.cell(row=1, column=i, value=h)
         c.font = Font(name=FONT, bold=True, color="FFFFFF")
         c.fill = head_fill
         c.alignment = Alignment(horizontal="center", vertical="center")
-    for r, (code, title, status) in enumerate(summary_rows, 2):
+    for r, (code, title, ident, vcell, per, note) in enumerate(summary_rows, 2):
         q = title.replace("'", "''")
-        sm.cell(row=r, column=1, value=code)
+        sm.cell(row=r, column=1, value=code or None)
         link = sm.cell(row=r, column=2, value=title)
         link.hyperlink = f"#'{q}'!A1"
         link.font = Font(name=FONT, color="0563C1", underline="single")
-        v = sm.cell(row=r, column=3, value=f"=IF('{q}'!{value_cell}=\"\",\"\",'{q}'!{value_cell})")
-        v.number_format = "#,##0.00;(#,##0.00);-"
-        sm.cell(row=r, column=4, value=status)
-        for col in (1, 3, 4):
-            sm.cell(row=r, column=col).font = Font(name=FONT, color="C00000" if (col == 4 and status) else "000000")
-        for col in range(1, 5):
+        sm.cell(row=r, column=3, value=ident or None)
+        if vcell:
+            v = sm.cell(row=r, column=4, value=f"=IF('{q}'!{vcell}=\"\",\"\",'{q}'!{vcell})")
+            v.number_format = "#,##0.00;(#,##0.00);-"
+        sm.cell(row=r, column=5, value=vcell)
+        sm.cell(row=r, column=6, value=per or None)
+        sm.cell(row=r, column=7, value=note or None)
+        for col in (1, 3, 4, 5, 6, 7):
+            red = (col == 7 and note) or (col == 6 and "DIFFERS" in note)
+            sm.cell(row=r, column=col).font = Font(name=FONT, color="C00000" if red else "000000")
+        for col in range(1, NC + 1):
             sm.cell(row=r, column=col).border = Border(bottom=thin)
-        if status:
-            for col in range(1, 5):
-                sm.cell(row=r, column=col).fill = PatternFill("solid", start_color="FFF2CC")
+        if note:
+            fill = "EDEDED" if note.startswith("INACTIVE") else "FFF2CC"
+            for col in range(1, NC + 1):
+                sm.cell(row=r, column=col).fill = PatternFill("solid", start_color=fill)
     last = len(summary_rows) + 1
     t = last + 1
     sm.cell(row=t, column=2, value="TOTAL").font = Font(name=FONT, bold=True)
-    tot = sm.cell(row=t, column=3, value=f"=SUM(C2:C{last})" if summary_rows else 0)
+    tot = sm.cell(row=t, column=4, value=f"=SUM(D2:D{last})" if summary_rows else 0)
     tot.font = Font(name=FONT, bold=True)
     tot.number_format = "#,##0.00;(#,##0.00);-"
-    for col in range(1, 5):
+    for col in range(1, NC + 1):
         sm.cell(row=t, column=col).border = Border(top=Side(style="medium"))
-    for col, w in zip("ABCD", (12, 30, 18, 60)):
+    sm.cell(row=t + 2, column=2, value="Statement period").font = Font(name=FONT, bold=True)
+    sm.cell(row=t + 2, column=3, value=report["period_text"]).font = Font(name=FONT)
+    for col, w in zip("ABCDEFG", (12, 34, 14, 18, 12, 26, 52)):
         sm.column_dimensions[col].width = w
     sm.freeze_panes = "A2"
     out.calculation.fullCalcOnLoad = True
@@ -240,19 +498,20 @@ def consolidate(upload_name, upload_bytes, branches, id_cell=ID_CELL, value_cell
     buf = io.BytesIO()
     out.save(buf)
 
-    # updated CSV: existing rows + any new codes appended in order
+    # updated CSV: existing rows (blanks filled in where learned) + any new IDs appended (oldest -> newest)
     sio = io.StringIO()
     w = csv.writer(sio, lineterminator="\n")
-    w.writerow(["Short code", "Sheet name"])
-    for code, name in branches:
-        w.writerow([code, name])
+    w.writerow(["Short code", "Sheet name", f"Till number ({id_cell})", "Account holder", "Status (blank = active, Inactive)"])
+    for i, (code, name, till, holder, inactive) in enumerate(branches):
+        w.writerow([code, name, till or fill_till.get(i, ""), holder or fill_holder.get(i, ""), "Inactive" if inactive else ""])
     for s in new:
-        w.writerow([s["code"], s["code"]])
+        w.writerow(["", s["holder"] or s["id"], s["id"], s["holder"], ""])
     return buf.getvalue(), sio.getvalue(), report
 
 
 def format_report(rep, id_cell=ID_CELL, value_cell=VALUE_CELL):
-    L = [f"Consolidated {rep['total_sheets']} branch sheet(s) + {SUMMARY_NAME}.", ""]
+    L = [f"STATEMENT PERIOD: {rep['period_text']}", ""]
+    L += [f"Consolidated {rep['total_sheets']} branch sheet(s) + {SUMMARY_NAME}.", ""]
 
     def block(title, items):
         if items:
@@ -260,29 +519,39 @@ def format_report(rep, id_cell=ID_CELL, value_cell=VALUE_CELL):
             L.extend("  - " + i for i in items)
             L.append("")
 
-    block("NEW BRANCHES DETECTED (not in branches.csv, placed after known branches, oldest to newest)", rep["new_branches"])
-    block(f"UNIDENTIFIED SHEETS (no valid short code in {id_cell}; placed after new branches)", rep["unidentified"])
-    block("BRANCHES IN branches.csv WITH NO SHEET IN THIS UPLOAD", rep["missing"])
-    block("DUPLICATE CODES (ignored)", rep["duplicates"])
-    block(f"SHEETS WHERE {value_cell} IS EMPTY (SUMMARY shows blank)", rep["empty_value"])
+    block("STATEMENTS WITH A DIFFERENT PERIOD - check these", rep["period_mismatch"])
+    block("STATEMENTS WITH NO READABLE PERIOD", rep["period_unknown"])
+    block("NEW BRANCHES DETECTED - not in branches.csv. Placed after the known branches, oldest to newest. "
+          "Fill in their Short code / Sheet name in branches_updated.csv", rep["new_branches"])
+    block("MATCHED BY ACCOUNT HOLDER (till number was not in branches.csv)", rep["matched_by_holder"])
+    block(f"UNIDENTIFIED SHEETS (no valid ID in {id_cell}; placed after new branches)", rep["unidentified"])
+    block("UNREADABLE FILES (not included)", rep["unreadable"])
+    block("DUPLICATES (ignored)", rep["duplicates"])
+    block("INACTIVE BRANCHES WITH A STATEMENT UPLOADED - update their Status in branches.csv", rep["inactive_with_statement"])
+    block("VALUE LABEL NOT FOUND (fell back to the fixed cell)", rep["label_missing"])
+    block("SHEETS WHERE THE SUMMARY VALUE CELL IS EMPTY (SUMMARY shows blank)", rep["empty_value"])
+    block("STATEMENT NOT YET UPLOADED (branch is in branches.csv)", rep["missing"])
+    block("INACTIVE BRANCHES (blank sheet kept)", rep["inactive"])
     block("IGNORED SHEETS", rep["skipped"])
-    if not (rep["new_branches"] or rep["unidentified"] or rep["duplicates"]):
-        L.append("No new or unrecognised sheets - everything matched branches.csv.")
+    if not (rep["period_mismatch"] or rep["new_branches"] or rep["unidentified"] or rep["duplicates"]
+            or rep["unreadable"] or rep["label_missing"] or rep["period_unknown"]):
+        L.append("No new, unrecognised or mismatched statements.")
     return "\n".join(L).rstrip() + "\n"
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("upload", help=".zip of workbooks, or a single .xlsx")
+    ap.add_argument("upload", help=".zip of workbooks (.xlsx/.xls), or a single workbook")
     ap.add_argument("--branches", default=DEFAULT_CSV)
     ap.add_argument("--id-cell", default=ID_CELL)
-    ap.add_argument("--value-cell", default=VALUE_CELL)
+    ap.add_argument("--value-cell", default=VALUE_CELL, help="fixed cell, used when the label is blank or not found")
+    ap.add_argument("--value-label", default=VALUE_LABEL, help='label to look for, e.g. "Total Paid In:" (blank = always use --value-cell)')
     ap.add_argument("--out-dir", default=".")
     a = ap.parse_args()
     with open(a.upload, "rb") as f:
         data = f.read()
     xlsx, new_csv, rep = consolidate(os.path.basename(a.upload), data, load_branches(a.branches),
-                                     a.id_cell.upper(), a.value_cell.upper())
+                                     a.id_cell.upper(), a.value_cell.upper(), a.value_label)
     stem = os.path.splitext(os.path.basename(a.upload))[0]
     os.makedirs(a.out_dir, exist_ok=True)
     p = os.path.join(a.out_dir, f"Consolidated_{stem}.xlsx")
