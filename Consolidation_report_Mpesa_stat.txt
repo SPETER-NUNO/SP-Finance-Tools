@@ -1,0 +1,21 @@
+STATEMENT PERIOD: 01 Dec 2026 to 05 Dec 2026  (34 of 34 statements)
+
+Consolidated 35 branch sheet(s) + SUMMARY.
+
+NEW BRANCHES DETECTED - not in branches.csv. Placed after the known branches, oldest to newest. Fill in their Short code / Sheet name in branches_updated.csv (2)
+  - 6569541 - JAZARIBU  RETAIL LIMITED  [ORG_6569541_MerchantAccount_All_20261205102511.csv]
+  - 6677970 - JAZA-BURUBURU  [ORG_6677970_MerchantAccount_All_20261205102850.csv]
+
+DUPLICATES (ignored) (3)
+  - 6739987: ORG_6739987_MerchantAccount_All_20261205111844.csv ignored - same branch as ORG_6739987_MerchantAccount_All_20261205102959.csv (DIFFERENT transactions - kept period 01 Dec 2026 to 05 Dec 2026 (6421 rows), ignored period 05 Dec 2026 (402 rows); check which one you want)
+  - 4564047: ORG_4564047_MerchantAccount_All_20261205100751.csv ignored - same branch as ORG_4564047_MerchantAccount_All_20261205100259.csv (identical transactions)
+  - 5010084: ORG_5010084_MerchantAccount_All_20261205101709.csv ignored - same branch as ORG_5010084_MerchantAccount_All_20261205101605.csv (identical transactions)
+
+STATEMENT NOT YET UPLOADED (branch is in branches.csv) (4)
+  - J001 - Mesora (expected account holder: Jaza - Mesora)
+  - J020 - Juja Entry
+  - J025 - Evergreen
+  - J036 - Chokaa 2
+
+INACTIVE BRANCHES (blank sheet kept) (1)
+  - Banana
