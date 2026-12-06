@@ -3,7 +3,10 @@ Branch workbook consolidator
 ----------------------------
 Takes a .zip (or a single .xlsx) containing branch sheets, identifies each sheet by the
 short code in ID_CELL, renames it using branches.csv, keeps the branch order of the CSV,
-and adds a SUMMARY sheet (always last) pulling VALUE_CELL from every branch sheet.
+and adds a SUMMARY sheet (pulling VALUE_CELL / VALUE_LABEL from every branch sheet).
+When statements span more than one day, also adds per-date sheets after SUMMARY
+summing Paid In (column F) for that date using timestamps in columns B and C, ordered
+branch-by-branch in the exact sequence of the SUMMARY sheet.
 
 Command line:
     python consolidate.py upload.zip                       (uses branches.csv beside this file)
@@ -11,8 +14,8 @@ Command line:
 """
 import argparse, csv, io, os, re, sys, zipfile
 from copy import copy
-from collections import Counter
-from datetime import datetime
+from collections import Counter, defaultdict
+from datetime import date, datetime, time
 
 try:
     import xlrd  # only needed for old .xls files
@@ -28,12 +31,18 @@ from openpyxl.utils import get_column_letter
 ID_CELL = "B2"            # cell holding the branch short code on every branch sheet
 VALUE_CELL = "H6"         # cell pulled into the SUMMARY sheet
 VALUE_LABEL = "Total Paid In:"  # if set, the value is the cell to the RIGHT of this label (rows 1-10); VALUE_CELL is the fallback
-SUMMARY_NAME = "SUMMARY"  # always the last sheet
+SUMMARY_NAME = "SUMMARY"  # placed right after branch sheets (before any multi-day date sheets)
 SKIP_SHEETS = {"summary"} # sheets in the upload that are ignored (case-insensitive)
 HOLDER_CELL = "B1"        # account-holder name (used to name unmapped sheets); only used if A1 says "Account Holder"
 CODE_PATTERN = re.compile(r"^(?=.*\d)[A-Z0-9][A-Z0-9_-]{0,19}$")  # what an ID looks like: J037, WH01N, 1270226
 DEFAULT_CSV = os.path.join(os.path.dirname(os.path.abspath(__file__)), "branches.csv")
 FONT = "Arial"
+
+# Daily Paid-In sheet settings (used when statements cover > 1 distinct date)
+TS_COL_B = 2              # Column B (1-based)
+TS_COL_C = 3              # Column C (1-based)
+PAID_IN_COL = 6           # Column F (1-based)
+DAILY_SHEET_FMT = "%d.%m.%Y"  # e.g. 01.12.2026
 # -------------------------------------------------------------------------
 
 
@@ -45,14 +54,6 @@ def _hkey(text):
 def load_branches(csv_source):
     """
     Returns ordered list of (code, sheet_name, till, holder, inactive).
-      column 1  Short code       (e.g. J001)                      optional if till is given
-      column 2  Sheet name       (name the sheet will get)
-      column 3  Till number      (value found in cell B2)         optional
-      column 4  Account holder   (e.g. Jaza - Mesora)             optional; used to recognise a statement
-                                                                  whose till number is not in the CSV yet
-      column 5  Status           blank = active, "Inactive" = branch not trading: a blank sheet is kept
-    A sheet matches a row if its ID cell equals the short code OR the till number, or else if its
-    account holder equals the row's account holder.
     """
     if isinstance(csv_source, bytes):
         text = csv_source.decode("utf-8-sig")
@@ -97,7 +98,7 @@ def _safe_title(name, used):
 
 
 def _xls_sheets(data):
-    """Reads an old .xls file with xlrd and returns [(sheet_name, openpyxl worksheet)]."""
+    """Reads an old .xls file with xlrd and returns list of openpyxl worksheets."""
     if xlrd is None:
         raise RuntimeError("the 'xlrd' package is needed to read .xls files (pip install xlrd)")
     book = xlrd.open_workbook(file_contents=data, formatting_info=True)
@@ -159,13 +160,11 @@ def _csv_sheet(data, name):
             if v == "":
                 continue
             cell = ws.cell(row=r + 1, column=c + 1)
-            if r >= 5 and _NUM.match(v):          # rows 1-5 are the header block (IDs, dates): keep as text
+            if r >= 5 and _NUM.match(v):
                 cell.value = float(v) if "." in v else int(v)
                 cell.number_format = "#,##0.00"
             else:
                 cell.value = v
-        if r == 4:  # make the header-block labels easy to read
-            pass
     for col, w in zip("ABCDEFGHIJKLMN", (18, 24, 20, 40, 18, 14, 14, 14, 12, 30, 34, 20, 10, 10)):
         ws.column_dimensions[col].width = w
     return [ws]
@@ -174,7 +173,7 @@ def _csv_sheet(data, name):
 def _collect_sheets(upload_name, upload_bytes, report):
     """Returns list of dicts: {src_file, src_sheet, ws, age, pos, n_in_file} for every sheet in the upload."""
     EXT = (".xlsx", ".xlsm", ".xls", ".csv")
-    files = []  # (display name, bytes, age)
+    files = []
     if upload_name.lower().endswith(".zip"):
         with zipfile.ZipFile(io.BytesIO(upload_bytes)) as z:
             for info in z.infolist():
@@ -195,7 +194,7 @@ def _collect_sheets(upload_name, upload_bytes, report):
                 wss = _xls_sheets(data)
             else:
                 wss = load_workbook(io.BytesIO(data)).worksheets
-        except Exception as e:  # unreadable / corrupt file
+        except Exception as e:
             report["unreadable"].append(f"{os.path.basename(fname)}: {e}")
             continue
         for ws in wss:
@@ -272,19 +271,78 @@ def _find_value_cell(ws, label, fallback):
 
 _DATE_FORMATS = ("%d-%m-%Y %H:%M:%S", "%d-%m-%Y %H:%M", "%d-%m-%y %H:%M:%S", "%d-%m-%y %H:%M", "%d-%m-%Y", "%d-%m-%y",
                  "%d/%m/%Y %H:%M:%S", "%d/%m/%Y %H:%M", "%d/%m/%y %H:%M:%S", "%d/%m/%y %H:%M", "%d/%m/%Y", "%d/%m/%y",
-                 "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d")
+                 "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d", "%Y/%m/%d %H:%M:%S", "%Y/%m/%d %H:%M", "%Y/%m/%d")
 
 
-def _to_date(v):
+def _to_datetime(v):
     if isinstance(v, datetime):
-        return v.date()
+        return v
+    if isinstance(v, date):
+        return datetime.combine(v, time.min)
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        if 20000 <= v <= 80000:
+            try:
+                from openpyxl.utils.datetime import from_excel
+                dt = from_excel(v)
+                if isinstance(dt, datetime):
+                    return dt
+                if isinstance(dt, date):
+                    return datetime.combine(dt, time.min)
+            except Exception:
+                pass
     if isinstance(v, str):
+        s = v.strip()
         for f in _DATE_FORMATS:
             try:
-                return datetime.strptime(v.strip(), f).date()
+                return datetime.strptime(s, f)
             except ValueError:
                 pass
     return None
+
+
+def _to_date(v):
+    dt = _to_datetime(v)
+    return dt.date() if dt else None
+
+
+def _to_amount(v):
+    if v is None or isinstance(v, bool):
+        return None
+    if isinstance(v, (int, float)):
+        return float(v)
+    if isinstance(v, str):
+        cleaned = v.strip().replace(",", "").replace("KES", "").replace("KSH", "").strip()
+        if cleaned.startswith("(") and cleaned.endswith(")"):
+            cleaned = "-" + cleaned[1:-1].strip()
+        if not cleaned:
+            return None
+        try:
+            return float(cleaned)
+        except ValueError:
+            return None
+    return None
+
+
+def _extract_daily_paid_in(ws):
+    """
+    Scans transaction rows (row 6 downward) using timestamps in Column B (2) and Column C (3),
+    and sums Paid In values from Column F (6) per calendar date.
+    Returns dict[date, float].
+    """
+    per_day = defaultdict(float)
+    for r in range(6, ws.max_row + 1):
+        val_b = ws.cell(row=r, column=TS_COL_B).value
+        val_c = ws.cell(row=r, column=TS_COL_C).value
+        val_f = ws.cell(row=r, column=PAID_IN_COL).value
+
+        amt = _to_amount(val_f)
+        if amt is None or amt == 0.0:
+            continue
+
+        tx_date = _to_date(val_b) or _to_date(val_c)
+        if tx_date is not None:
+            per_day[tx_date] += amt
+    return dict(per_day)
 
 
 def _period(ws):
@@ -317,7 +375,8 @@ def consolidate(upload_name, upload_bytes, branches, id_cell=ID_CELL, value_cell
     report = dict(total_sheets=0, new_branches=[], unidentified=[], duplicates=[], missing=[],
                   skipped=[], empty_value=[], unreadable=[], renamed=[], label_missing=[],
                   period_text="", period_mismatch=[], period_unknown=[],
-                  matched_by_holder=[], inactive=[], inactive_with_statement=[])
+                  matched_by_holder=[], inactive=[], inactive_with_statement=[],
+                  daily_dates=[])
     keymap, holdermap = {}, {}
     for i, (code, name, till, holder, inactive) in enumerate(branches):
         for k in (code, till):
@@ -358,7 +417,7 @@ def consolidate(upload_name, upload_bytes, branches, id_cell=ID_CELL, value_cell
         first = identified.get(idx) if idx is not None else next((n for n in new if n["id"] == ident), None)
         if first is not None:
             keep, drop = first, s
-            if major and s["period"] == major and first["period"] != major:   # prefer the statement with the usual period
+            if major and s["period"] == major and first["period"] != major:
                 keep, drop = s, first
                 if idx is not None:
                     identified[idx] = s
@@ -383,11 +442,10 @@ def consolidate(upload_name, upload_bytes, branches, id_cell=ID_CELL, value_cell
         else:
             new.append(s)
 
-    # oldest -> newest (file date in the zip, then position in the upload)
     new.sort(key=lambda s: (s["age"], s["pos"]))
     unidentified.sort(key=lambda s: (s["age"], s["pos"]))
 
-    plan = []  # (short code, id, sheet title wanted, source or None, status notes)
+    plan = []  # (short code, id, sheet title wanted, source or None, status notes, branch_idx_or_None)
     for i, (code, name, till, holder, inactive) in enumerate(branches):
         title = name or holder or code or till
         if i in identified:
@@ -410,7 +468,6 @@ def consolidate(upload_name, upload_bytes, branches, id_cell=ID_CELL, value_cell
         plan.append(("", "", title, s, "UNIDENTIFIED - " + s["why"], None))
         report["unidentified"].append(f'{s["label"]}: {s["why"]}')
 
-    # ---- statement period check (statements that go into the workbook)
     included = [p for p in plan if p[3] is not None]
     if major:
         n_ok = sum(1 for p in included if p[3]["period"] == major)
@@ -426,8 +483,8 @@ def consolidate(upload_name, upload_bytes, branches, id_cell=ID_CELL, value_cell
         shown = title
         title = _safe_title(title, used)
         ws = out.create_sheet(title)
-        per, vcell = "", None
-        if s is None:                       # inactive branch: keep its place with a blank sheet
+        vcell, daily_paid_in = None, {}
+        if s is None:
             ws.sheet_properties.tabColor = "BFBFBF"
         else:
             _copy_sheet(s["ws"], ws, s.setdefault("_cache", {}))
@@ -438,29 +495,38 @@ def consolidate(upload_name, upload_bytes, branches, id_cell=ID_CELL, value_cell
                 report["empty_value"].append(f"{title}: {vcell} is empty")
             if s["period"] is None:
                 report["period_unknown"].append(f'{title}: no "Time Period" found in the statement  [{s["label"]}]')
-                per = "not found"
             else:
                 per = _fmt_period(s["period"])
                 if major and s["period"] != major:
                     report["period_mismatch"].append(f'{title}: {per}  (others: {_fmt_period(major)})  [{s["label"]}]')
                     note = (note + "; " if note else "") + "PERIOD DIFFERS from the other statements"
-        summary_rows.append(dict(idx=idx, name=shown, sheet=title, vcell=vcell, period=s["period"] if s else None,
-                                 per_ok=(not s) or (not major) or s["period"] == major, note=note))
+            daily_paid_in = _extract_daily_paid_in(s["ws"])
+
+        summary_rows.append(dict(
+            idx=idx,
+            name=shown,
+            sheet=title,
+            vcell=vcell,
+            period=s["period"] if s else None,
+            per_ok=(not s) or (not major) or s["period"] == major,
+            note=note,
+            daily_paid_in=daily_paid_in,
+        ))
     report["total_sheets"] = len(plan)
 
-    # ------------------------------------------------------------ SUMMARY (always last)
-    # Layout from Mpesa_Statement_Report_Format.xlsx: period banner, period per branch, BRANCH header,
-    # MPESA STATEMENT (Total Paid in), Note. Branches across, same sequence as branches.csv.
+    # ------------------------------------------------------------ SUMMARY
     by_idx = {r["idx"]: r for r in summary_rows if r["idx"] is not None}
     cols = []
     for i, (code, name, till, holder, inactive) in enumerate(branches):
         r = by_idx.get(i)
         if r:
             cols.append(r)
-        else:   # active branch with no statement in this upload: column kept, left blank
-            cols.append(dict(idx=i, name=name or holder or code or till, sheet=None, vcell=None, period=None,
-                             per_ok=True, note="No statement yet"))
-    cols += [r for r in summary_rows if r["idx"] is None]      # new / unidentified branches follow, oldest to newest
+        else:
+            cols.append(dict(
+                idx=i, name=name or holder or code or till, sheet=None, vcell=None,
+                period=None, per_ok=True, note="No statement yet", daily_paid_in={}
+            ))
+    cols += [r for r in summary_rows if r["idx"] is None]
 
     sm = out.create_sheet(SUMMARY_NAME)
     FN = "Aptos Narrow"
@@ -471,16 +537,20 @@ def consolidate(upload_name, upload_bytes, branches, id_cell=ID_CELL, value_cell
     box = Border(left=thin, right=thin, top=thin, bottom=thin)
     NUM = "#,##0.00;\\(#,##0.00\\);\\-"
     first, lastc = 2, 1 + len(cols)
-    tc = lastc + 1                                   # TOTALS column
+    tc = lastc + 1
     L = get_column_letter
 
     def put(row, col, value=None, fill=None, border=None, color="000000", nf=None, bold=False, size=11, align=None):
         c = sm.cell(row=row, column=col, value=value)
         c.font = Font(name=FN, size=size, color=color, bold=bold)
-        if fill: c.fill = fill
-        if border: c.border = border
-        if nf: c.number_format = nf
-        if align: c.alignment = align
+        if fill:
+            c.fill = fill
+        if border:
+            c.border = border
+        if nf:
+            c.number_format = nf
+        if align:
+            c.alignment = align
         return c
 
     def short_note(note):
@@ -501,19 +571,19 @@ def consolidate(upload_name, upload_bytes, branches, id_cell=ID_CELL, value_cell
         return "; ".join(out_parts)
 
     mid = Alignment(horizontal="center", vertical="center", wrap_text=True)
-    # row 1: statement period banner (merged across the table)
     put(1, 1, f"Statement period: {report['period_text']}", dark, bold=True,
         align=Alignment(horizontal="left", vertical="center"))
     for col in range(2, tc + 1):
         sm.cell(row=1, column=col).fill = dark
     sm.merge_cells(start_row=1, start_column=1, end_row=1, end_column=tc)
     sm.row_dimensions[1].height = 28.5
-    # row 2: period per branch | row 3: BRANCH header | row 4: MPESA STATEMENT | row 5: Note
+
     put(2, 1, "STATEMENT PERIOD", bold=True, size=10)
     put(3, 1, "BRANCH", grey, box, align=mid)
     put(4, 1, "MPESA STATEMENT(Total Paid in)", None, box)
     put(5, 1, "Note", None, box)
     sm.row_dimensions[3].height = 36.5
+
     for n, r in enumerate(cols):
         col = first + n
         p = r["period"]
@@ -532,18 +602,73 @@ def consolidate(upload_name, upload_bytes, branches, id_cell=ID_CELL, value_cell
             if r["vcell"]:
                 put(4, col, f"='{q}'!{r['vcell']}", nf=NUM)
         put(5, col, short_note(r["note"]) or None, color="C00000")
+
     put(3, tc, "TOTALS", grey, box, align=mid)
     put(4, tc, f"=SUM({L(first)}4:{L(lastc)}4)", totfill, box, nf=NUM)
     sm.column_dimensions["A"].width = 30
     for n, r in enumerate(cols):
         sm.column_dimensions[L(first + n)].width = max(14, min(len(str(r["name"])) + 3, 26))
     sm.column_dimensions[L(tc)].width = 16
+
+    # ------------------------------------------------- MULTI-DAY PAID-IN SHEETS (AFTER SUMMARY)
+    all_tx_dates = sorted({
+        d
+        for r in cols
+        for d in r.get("daily_paid_in", {}).keys()
+    })
+    if len(all_tx_dates) > 1:
+        for d in all_tx_dates:
+            day_label = d.strftime(DAILY_SHEET_FMT)
+            day_title = _safe_title(day_label, used)
+            report["daily_dates"].append(day_title)
+            dws = out.create_sheet(day_title)
+
+            dws.cell(row=1, column=1, value=f"Paid In Summary ({PAID_IN_COL} = Col F) — {d.strftime('%d %b %Y')}").font = Font(
+                name=FN, size=12, bold=True, color="000000"
+            )
+            dws.cell(row=2, column=1, value="BRANCH").font = Font(name=FN, size=10, bold=True)
+            dws.cell(row=2, column=1).fill = grey
+            dws.cell(row=2, column=1).border = box
+
+            dws.cell(row=2, column=2, value="PAID IN").font = Font(name=FN, size=10, bold=True)
+            dws.cell(row=2, column=2).fill = grey
+            dws.cell(row=2, column=2).border = box
+            dws.cell(row=2, column=2).alignment = Alignment(horizontal="right", vertical="center")
+
+            cur_row = 3
+            for r in cols:
+                amt = round(float(r.get("daily_paid_in", {}).get(d, 0.0)), 2)
+                c_branch = dws.cell(row=cur_row, column=1, value=r["name"])
+                c_branch.font = Font(name=FN, size=10)
+                c_branch.border = box
+
+                c_val = dws.cell(row=cur_row, column=2, value=amt)
+                c_val.font = Font(name=FN, size=10)
+                c_val.border = box
+                c_val.number_format = NUM
+                cur_row += 1
+
+            end_data_row = cur_row - 1
+            c_tot_lbl = dws.cell(row=cur_row, column=1, value="TOTALS")
+            c_tot_lbl.font = Font(name=FN, size=10, bold=True)
+            c_tot_lbl.fill = totfill
+            c_tot_lbl.border = box
+
+            c_tot_val = dws.cell(row=cur_row, column=2, value=f"=SUM(B3:B{end_data_row})")
+            c_tot_val.font = Font(name=FN, size=10, bold=True)
+            c_tot_val.fill = totfill
+            c_tot_val.border = box
+            c_tot_val.number_format = NUM
+
+            dws.column_dimensions["A"].width = 30
+            dws.column_dimensions["B"].width = 18
+
     out.calculation.fullCalcOnLoad = True
 
     buf = io.BytesIO()
     out.save(buf)
 
-    # updated CSV: existing rows (blanks filled in where learned) + any new IDs appended (oldest -> newest)
+    # updated CSV
     sio = io.StringIO()
     w = csv.writer(sio, lineterminator="\n")
     w.writerow(["Short code", "Sheet name", f"Till number ({id_cell})", "Account holder", "Status (blank = active, Inactive)"])
@@ -557,6 +682,8 @@ def consolidate(upload_name, upload_bytes, branches, id_cell=ID_CELL, value_cell
 def format_report(rep, id_cell=ID_CELL, value_cell=VALUE_CELL):
     L = [f"STATEMENT PERIOD: {rep['period_text']}", ""]
     L += [f"Consolidated {rep['total_sheets']} branch sheet(s) + {SUMMARY_NAME}.", ""]
+    if rep.get("daily_dates"):
+        L += [f"Daily Paid-In sheets generated ({len(rep['daily_dates'])}): {', '.join(rep['daily_dates'])}", ""]
 
     def block(title, items):
         if items:
