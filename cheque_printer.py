@@ -1,13 +1,7 @@
-"""
-Cheque Printer
---------------
-Generates print-ready PDF overlays for plucked Kenyan bank cheque leaves
-(KCB, Equity, NCBA, Prime Bank, Co-operative Bank) from an Excel/CSV schedule.
-"""
 import io
 import json
 import os
-import fitz  # PyMuPDF
+import fitz
 import pandas as pd
 from num2words import num2words
 
@@ -60,13 +54,11 @@ def _read_schedule(schedule_name: str, schedule_bytes: bytes) -> pd.DataFrame:
 
 
 def generate_calibration_grid(cfg: dict) -> bytes:
-    """Creates a 5mm ruler grid PDF matching the exact cheque leaf size."""
     doc = fitz.open()
     w_pt = cfg["width_mm"] * MM_TO_PT
     h_pt = cfg["height_mm"] * MM_TO_PT
     page = doc.new_page(width=w_pt, height=h_pt)
 
-    # Vertical grid lines every 5mm
     for x_mm in range(0, int(cfg["width_mm"]) + 1, 5):
         is_major = x_mm % 10 == 0
         color = (0.1, 0.4, 0.7) if is_major else (0.8, 0.8, 0.8)
@@ -75,7 +67,6 @@ def generate_calibration_grid(cfg: dict) -> bytes:
         if is_major and x_mm > 0:
             page.insert_text((x_mm * MM_TO_PT + 1.5, 8), str(x_mm), fontsize=6, color=(0.1, 0.4, 0.7))
 
-    # Horizontal grid lines every 5mm
     for y_mm in range(0, int(cfg["height_mm"]) + 1, 5):
         is_major = y_mm % 10 == 0
         color = (0.1, 0.4, 0.7) if is_major else (0.8, 0.8, 0.8)
@@ -98,7 +89,6 @@ def generate_cheques(
     x_offset_mm: float = 0.0,
     y_offset_mm: float = 0.0,
 ) -> tuple[bytes, dict]:
-    """Generates print-ready cheque overlay PDF and summary report."""
     df = _read_schedule(schedule_name, schedule_bytes)
     if df.empty:
         raise ValueError("No valid cheque rows found in the uploaded file.")
@@ -117,24 +107,20 @@ def generate_cheques(
         date_digits = parse_date_digits(row["CHEQUE DATE"])
         words_text = amount_to_kenyan_words(amount)
 
-        # 1. A/C PAYEE ONLY Crossing
         if ac_payee_only:
             ac_x = (cfg["ac_payee_x"] + x_offset_mm) * MM_TO_PT
             ac_y = (cfg["ac_payee_y"] + y_offset_mm) * MM_TO_PT
             page.insert_text((ac_x, ac_y), "// A/C PAYEE ONLY //", fontsize=8, fontname="hebo", color=(0, 0, 0))
 
-        # 2. Cheque Date (8 individual digits placed into D D M M Y Y Y Y boxes)
         for idx, digit in enumerate(date_digits[:8]):
             dx = (cfg["date_x"] + x_offset_mm + (idx * cfg["date_box_spacing"])) * MM_TO_PT
             dy = (cfg["date_y"] + y_offset_mm) * MM_TO_PT
             page.insert_text((dx, dy), digit, fontsize=10, fontname="hebo", color=(0, 0, 0))
 
-        # 3. Payee Name
         px = (cfg["payee_x"] + x_offset_mm) * MM_TO_PT
         py = (cfg["payee_y"] + y_offset_mm) * MM_TO_PT
         page.insert_text((px, py), payee, fontsize=10, fontname="hebo", color=(0, 0, 0))
 
-        # 4. Amount in Words (auto-wraps cleanly across 2 cheque lines)
         wx = (cfg["words_x"] + x_offset_mm) * MM_TO_PT
         wy = (cfg["words_y"] + y_offset_mm - 3.5) * MM_TO_PT
         words_rect = fitz.Rect(
@@ -145,7 +131,6 @@ def generate_cheques(
         )
         page.insert_textbox(words_rect, words_text, fontsize=9, fontname="helv", color=(0, 0, 0))
 
-        # 5. Amount in Figures
         ax = (cfg["amount_x"] + x_offset_mm) * MM_TO_PT
         ay = (cfg["amount_y"] + y_offset_mm) * MM_TO_PT
         page.insert_text((ax, ay), f"** {amount:,.2f} **", fontsize=10.5, fontname="hebo", color=(0, 0, 0))
@@ -160,12 +145,16 @@ def generate_cheques(
         "payees": df["Payee"].astype(str).str.strip().tolist(),
     }
     return pdf_bytes, report
+
+
 def render_cheque_printer(st_module, dt_module):
-    st_module.markdown(
-        '<div class="ssp-tool-banner"><div class="ssp-tool-banner-title">✍️ Cheque Printer</div>'
-        '<div class="ssp-tool-banner-sub">Print payee details, dates, and amounts directly onto plucked KCB, Equity, NCBA, Prime, and Co-op cheque leaves.</div></div>',
-        unsafe_allow_html=True,
+    banner_html = (
+        '<div class="ssp-tool-banner">'
+        '<div class="ssp-tool-banner-title">✍️ Cheque Printer</div>'
+        '<div class="ssp-tool-banner-sub">Print payee details, dates, and amounts directly onto plucked KCB, Equity, NCBA, Prime, and Co-op cheque leaves.</div>'
+        '</div>'
     )
+    st_module.markdown(banner_html, unsafe_allow_html=True)
 
     layouts = load_layouts()
 
@@ -255,25 +244,25 @@ def render_cheque_printer(st_module, dt_module):
         except Exception as e:
             st_module.session_state.cheque_result = None
             st_module.error(f"Error generating cheques: {e}")
+if cres = st_module.session_state.get("cheque_result")
+with ch_act2:
+if cres is not None:
+st_module.download_button(
+"Download Cheques PDF",
+cres["pdf"],
+cres["filename"],
+"application/pdf",
+key="dl_cheques_pdf",
+use_container_width=True,
+)
+if cres is not None:
+crep = cres["crep"]
+st_module.success(
+f"Done: Created {cres['filename']} with {crep['cheque_count']} {crep['bank']} cheque(s)."
+)
+cm1, cm2, cm3 = st_module.columns(3)
+cm1.metric("Bank", crep["bank"])
+cm2.metric("Cheques", crep["cheque_count"])
+cm3.metric("Total Amount", f"KES {crep['total_amount']:,.2f}")
 
-    cres = st_module.session_state.get("cheque_result")
-    with ch_act2:
-        if cres is not None:
-            st_module.download_button(
-                "Download Cheques PDF",
-                cres["pdf"],
-                cres["filename"],
-                "application/pdf",
-                key="dl_cheques_pdf",
-                use_container_width=True,
-            )
 
-    if cres is not None:
-        crep = cres["crep"]
-        st_module.success(
-            f"Done: Created {cres['filename']} with {crep['cheque_count']} {crep['bank']} cheque(s)."
-        )
-        cm1, cm2, cm3 = st_module.columns(3)
-        cm1.metric("Bank", crep["bank"])
-        cm2.metric("Cheques", crep["cheque_count"])
-        cm3.metric("Total Amount", f"KES {crep['total_amount']:,.2f}")
