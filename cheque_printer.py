@@ -1,7 +1,13 @@
+"""
+Cheque Printer
+--------------
+Generates print-ready PDF overlays for plucked Kenyan bank cheque leaves
+(KCB, Equity, NCBA, Prime Bank, Co-operative Bank) from an Excel/CSV schedule.
+"""
 import io
 import json
 import os
-import fitz
+import fitz  # PyMuPDF
 import pandas as pd
 from num2words import num2words
 
@@ -54,6 +60,7 @@ def _read_schedule(schedule_name: str, schedule_bytes: bytes) -> pd.DataFrame:
 
 
 def generate_calibration_grid(cfg: dict) -> bytes:
+    """Creates a 5mm ruler grid PDF matching the exact cheque leaf size."""
     doc = fitz.open()
     w_pt = cfg["width_mm"] * MM_TO_PT
     h_pt = cfg["height_mm"] * MM_TO_PT
@@ -89,6 +96,7 @@ def generate_cheques(
     x_offset_mm: float = 0.0,
     y_offset_mm: float = 0.0,
 ) -> tuple[bytes, dict]:
+    """Generates print-ready cheque overlay PDF and summary report."""
     df = _read_schedule(schedule_name, schedule_bytes)
     if df.empty:
         raise ValueError("No valid cheque rows found in the uploaded file.")
@@ -148,13 +156,11 @@ def generate_cheques(
 
 
 def render_cheque_printer(st_module, dt_module):
-    banner_html = (
-        '<div class="ssp-tool-banner">'
-        '<div class="ssp-tool-banner-title">✍️ Cheque Printer</div>'
-        '<div class="ssp-tool-banner-sub">Print payee details, dates, and amounts directly onto plucked KCB, Equity, NCBA, Prime, and Co-op cheque leaves.</div>'
-        '</div>'
+    st_module.markdown(
+        '<div class="ssp-tool-banner"><div class="ssp-tool-banner-title">✍️ Cheque Printer</div>'
+        '<div class="ssp-tool-banner-sub">Print payee details, dates, and amounts directly onto plucked KCB, Equity, NCBA, Prime, and Co-op cheque leaves.</div></div>',
+        unsafe_allow_html=True,
     )
-    st_module.markdown(banner_html, unsafe_allow_html=True)
 
     layouts = load_layouts()
 
@@ -244,25 +250,25 @@ def render_cheque_printer(st_module, dt_module):
         except Exception as e:
             st_module.session_state.cheque_result = None
             st_module.error(f"Error generating cheques: {e}")
-if cres = st_module.session_state.get("cheque_result")
-with ch_act2:
-if cres is not None:
-st_module.download_button(
-"Download Cheques PDF",
-cres["pdf"],
-cres["filename"],
-"application/pdf",
-key="dl_cheques_pdf",
-use_container_width=True,
-)
-if cres is not None:
-crep = cres["crep"]
-st_module.success(
-f"Done: Created {cres['filename']} with {crep['cheque_count']} {crep['bank']} cheque(s)."
-)
-cm1, cm2, cm3 = st_module.columns(3)
-cm1.metric("Bank", crep["bank"])
-cm2.metric("Cheques", crep["cheque_count"])
-cm3.metric("Total Amount", f"KES {crep['total_amount']:,.2f}")
 
+    cres = st_module.session_state.get("cheque_result")
+    with ch_act2:
+        if cres is not None:
+            st_module.download_button(
+                "Download Cheques PDF",
+                cres["pdf"],
+                cres["filename"],
+                "application/pdf",
+                key="dl_cheques_pdf",
+                use_container_width=True,
+            )
 
+    if cres is not None:
+        crep = cres["crep"]
+        st_module.success(
+            f"Done: Created {cres['filename']} with {crep['cheque_count']} {crep['bank']} cheque(s)."
+        )
+        cm1, cm2, cm3 = st_module.columns(3)
+        cm1.metric("Bank", crep["bank"])
+        cm2.metric("Cheques", crep["cheque_count"])
+        cm3.metric("Total Amount", f"KES {crep['total_amount']:,.2f}")
