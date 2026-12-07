@@ -377,11 +377,10 @@ else:
             if srep.get("duplicate_stores"):
                 has_diff = any("DIFFERENT" in item for item in srep["duplicate_stores"])
                 box = st.warning if has_diff else st.info
+                bullet_list = "\n- ".join(srep["duplicate_stores"])
                 box(
-                    "Duplicate store entries detected (only one sheet's values were used):
-- "
-                    + "
-- ".join(srep["duplicate_stores"])
+                    "Duplicate store entries detected (only one sheet's values were used):\n- "
+                    + bullet_list
                 )
             if srep["unmapped_codes"]:
                 st.warning(
