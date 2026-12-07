@@ -235,3 +235,329 @@ else:
             '<div class="ssp-tool-banner"><div class="ssp-tool-banner-title">📒 M-Pesa Statement Consolidator</div>'
             '<div class="ssp-tool-banner-sub">Consolidate branch M-Pesa statements, validate periods, and generate SUMMARY workbooks.</div></div>',
             unsafe_allow_html=True,
+)
+with st.expander("M-Pesa Settings", expanded=False):
+c1, c2, c3 = st.columns(3)
+id_cell = c1.text_input("Short-code cell", C.ID_CELL, key="mpesa_id_cell").strip().upper()
+value_label = c2.text_input("Summary value label", C.VALUE_LABEL, key="mpesa_val_label").strip()
+value_cell = c3.text_input("Fallback value cell", C.VALUE_CELL, key="mpesa_val_cell").strip().upper()
+csv_up = st.file_uploader("branches.csv (optional)", type="csv", key="mpesa_csv_up")
+mpesa_upload = st.file_uploader(
+"Upload M-Pesa .zip (or single .xlsx / .xlsm / .xls / .csv)",
+type=["zip", "xlsx", "xlsm", "xls", "csv"],
+key="mpesa_file_up",
+)
+act1, act2, _ = st.columns([1.5, 2.2, 2.3])
+with act1:
+run_mpesa = st.button(
+"Consolidate M-Pesa",
+type="primary",
+key="btn_consolidate_mpesa",
+disabled=mpesa_upload is None,
+use_container_width=True,
+)
+if run_mpesa and mpesa_upload:
+csv_bytes = csv_up.getvalue() if csv_up else read_disk_bytes(C.DEFAULT_CSV)
+branches = cached_branches(csv_bytes)
+with st.spinner("Consolidating M-Pesa statements..."):
+xlsx, new_csv, rep = C.consolidate(
+mpesa_upload.name, mpesa_upload.getvalue(), branches, id_cell, value_cell, value_label
+)
+st.session_state.mpesa_result = {
+"stem": os.path.splitext(mpesa_upload.name)[0],
+"xlsx": xlsx,
+"new_csv": new_csv,
+"rep": rep,
+}
+mres = st.session_state.mpesa_result
+with act2:
+if mres is not None:
+st.download_button(
+"Download consolidated workbook",
+mres["xlsx"],
+f"Consolidated_{mres['stem']}.xlsx",
+"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+key="dl_mpesa_workbook",
+use_container_width=True,
+)
+if mres is not None:
+rep = mres["rep"]
+new_csv = mres["new_csv"]
+st.subheader("Statement period")
+(st.warning if rep["period_mismatch"] or rep["period_unknown"] else st.info)(rep["period_text"])
+for line in rep["period_mismatch"]:
+st.error("Different period: " + line)
+attention = (
+rep["new_branches"] or rep["unidentified"] or rep["duplicates"] or rep["unreadable"]
+or rep["label_missing"] or rep["period_mismatch"] or rep["period_unknown"]
+or rep["matched_by_holder"] or rep["inactive_with_statement"]
+)
+(st.warning if attention else st.success)(
+f"Done: {rep['total_sheets']} sheets + SUMMARY."
++ (" Please review the notices below." if attention else "")
+)
+if rep["new_branches"] or rep["matched_by_holder"]:
+st.download_button(
+"Download branches_updated.csv", new_csv, "branches_updated.csv",
+"text/csv", key="dl_mpesa_branches_csv",
+)
+st.text(C.format_report(rep, id_cell, value_cell))
+elif st.session_state.active_tool == "sales":
+st.markdown(
+'📊 Branch Sales Report Builder'
+'Build daily store sales sheets from raw POS exports with automatic duplicate store protection.',
+unsafe_allow_html=True,
+)
+with st.expander("Report Builder Settings (Optional)", expanded=False):
+include_tpl = st.checkbox("Keep template sheet in downloaded report", value=False, key="sales_include_tpl")
+s1, s2 = st.columns(2)
+store_up = s1.file_uploader("Override Store List (.xlsx)", type=["xlsx"], key="sales_store_override")
+tpl_up = s2.file_uploader("Override Report Template (.xlsx)", type=["xlsx"], key="sales_tpl_override")
+sales_upload = st.file_uploader(
+"Upload Raw Detailed Report (.zip or .xlsx)",
+type=["zip", "xlsx", "xlsm"],
+key="sales_raw_upload",
+)
+s_act1, s_act2, _ = st.columns([1.8, 2.2, 2.0])
+with s_act1:
+run_sales = st.button(
+"Generate Branch Sales Report",
+type="primary",
+key="btn_generate_sales",
+disabled=sales_upload is None,
+use_container_width=True,
+)
+if run_sales and sales_upload:
+try:
+default_store = get_default_file("DEFAULT_STORE_LIST", ("Store List (3).xlsx", "Store List.xlsx"))
+default_tpl = get_default_file("DEFAULT_TEMPLATE", ("DECEMBER 2026 BRANCH SALES.xlsx", "BRANCH SALES.xlsx"))
+store_bytes = store_up.getvalue() if store_up else read_disk_bytes(str(default_store))
+tpl_bytes = tpl_up.getvalue() if tpl_up else read_disk_bytes(str(default_tpl))
+store_map = cached_store_map(store_bytes)
+with st.spinner("Generating branch sales report..."):
+sales_xlsx, srep = BS.generate_branch_sales(
+sales_upload.name, sales_upload.getvalue(), store_map, tpl_bytes, include_template_tab=include_tpl
+)
+st.session_state.sales_result = {
+"xlsx": sales_xlsx,
+"srep": srep,
+"filename": f"BRANCH_SALES_REPORT_{datetime.now().strftime('%Y%m%d')}.xlsx",
+}
+except Exception as e:
+st.session_state.sales_result = None
+st.error(f"Error generating report: {e}")
+sres = st.session_state.sales_result
+with s_act2:
+if sres is not None:
+st.download_button(
+"Download Branch Sales Report",
+sres["xlsx"],
+sres["filename"],
+"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+key="dl_sales_workbook",
+use_container_width=True,
+)
+if sres is not None:
+srep = sres["srep"]
+st.success(f"Done: {len(srep['dates'])} date sheet(s) generated ({', '.join(srep['dates'])}).")
+if srep.get("duplicate_stores"):
+has_diff = any("DIFFERENT" in item for item in srep["duplicate_stores"])
+box = st.warning if has_diff else st.info
+box(
+"Duplicate store entries detected (only one sheet's values were used):\n- "
++ "\n- ".join(srep["duplicate_stores"])
+)
+if srep["unmapped_codes"]:
+st.warning(
+"Unmapped POS codes with non-zero totals (not included): "
++ ", ".join(sorted(srep["unmapped_codes"]))
+)
+for err in srep["unreadable"]:
+st.error(err)
+elif st.session_state.active_tool == "vouchers":
+st.markdown(
+'🧾 Payment Voucher Printer'
+'Populate 2-up Jaza payment vouchers directly from your supplier payment schedule.',
+unsafe_allow_html=True,
+)
+with st.expander("Voucher Settings (Optional)", expanded=False):
+v1, v2, v3 = st.columns(3)
+voucher_date = v1.date_input("Voucher Date", value=date.today(), key="voucher_date_input")
+processed_by = v2.text_input("Processed By", value=VP.DEFAULT_PROCESSED_BY, key="voucher_processed_by")
+bottom_offset = v3.number_input(
+"Bottom Voucher Y-Offset",
+value=float(VP.BOTTOM_OFFSET),
+step=0.5,
+key="voucher_bottom_offset",
+)
+tpl_pdf_up = st.file_uploader(
+"Override Voucher Template (.pdf)",
+type=["pdf"],
+key="voucher_tpl_override",
+)
+suppliers_upload = st.file_uploader(
+"Upload Supplier Schedule (.xlsx, .xls, or .csv)",
+type=["xlsx", "xls", "csv"],
+key="voucher_schedule_upload",
+)
+v_act1, v_act2, _ = st.columns([1.8, 2.2, 2.0])
+with v_act1:
+run_vouchers = st.button(
+"Generate Payment Vouchers",
+type="primary",
+key="btn_generate_vouchers",
+disabled=suppliers_upload is None,
+use_container_width=True,
+)
+if run_vouchers and suppliers_upload:
+try:
+if tpl_pdf_up is not None:
+tpl_bytes = tpl_pdf_up.getvalue()
+elif os.path.exists(VP.DEFAULT_TEMPLATE):
+tpl_bytes = read_disk_bytes(VP.DEFAULT_TEMPLATE)
+else:
+raise FileNotFoundError(
+"template.pdf was not found in the app directory. Please upload it under Voucher Settings."
+)
+with st.spinner("Generating payment vouchers PDF..."):
+pdf_bytes, vrep = VP.generate_vouchers(
+suppliers_upload.name,
+suppliers_upload.getvalue(),
+tpl_bytes,
+voucher_date=voucher_date,
+processed_by=processed_by,
+bottom_offset=bottom_offset,
+)
+st.session_state.voucher_result = {
+"pdf": pdf_bytes,
+"vrep": vrep,
+"filename": f"Jaza_Vouchers_{voucher_date.strftime('%Y-%m-%d')}.pdf",
+}
+except Exception as e:
+st.session_state.voucher_result = None
+st.error(f"Error generating vouchers: {e}")
+vres = st.session_state.voucher_result
+with v_act2:
+if vres is not None:
+st.download_button(
+"Download Vouchers PDF",
+vres["pdf"],
+vres["filename"],
+"application/pdf",
+key="dl_vouchers_pdf",
+use_container_width=True,
+)
+if vres is not None:
+vrep = vres["vrep"]
+st.success(
+f"Done: Created {vres['filename']} with {vrep['voucher_count']} voucher(s) "
+f"across {vrep['page_count']} page(s)."
+)
+m1, m2, m3, m4 = st.columns(4)
+m1.metric("Vouchers", vrep["voucher_count"])
+m2.metric("Pages (2-up)", vrep["page_count"])
+m3.metric("Total Payable", f"KES {vrep['total_payable']:,.2f}")
+m4.metric("Total 2% W/Tax", f"KES {vrep['total_wtax']:,.2f}")
+elif st.session_state.active_tool == "cheques":
+st.markdown(
+'✍️ Cheque Printer'
+'Print payee details, dates, and amounts directly onto plucked KCB, Equity, NCBA, Prime, and Co-op cheque leaves.',
+unsafe_allow_html=True,
+)
+layouts = CP.load_layouts()
+c_top1, c_top2 = st.columns([2, 1], vertical_alignment="bottom")
+with c_top1:
+selected_bank = st.selectbox(
+"Select Bank Cheque Book",
+options=list(layouts.keys()),
+key="cheque_bank_select",
+)
+with c_top2:
+ac_payee_only = st.checkbox(
+"Cross Cheque (// A/C PAYEE ONLY //)",
+value=True,
+key="cheque_ac_payee",
+)
+with st.expander("Printer Alignment & Calibration Tools (Optional)", expanded=False):
+st.caption("Measure coordinates in millimeters from the top-left corner of the plucked cheque leaf.")
+cfg = layouts[selected_bank].copy()
+cal1, cal2, cal3 = st.columns(3)
+x_offset = cal1.number_input("Printer X-Offset (mm)", value=0.0, step=0.5, key="cheque_x_off")
+y_offset = cal2.number_input("Printer Y-Offset (mm)", value=0.0, step=0.5, key="cheque_y_off")
+with cal3:
+st.write("")
+st.download_button(
+label=f"Download {selected_bank} Grid (PDF)",
+data=CP.generate_calibration_grid(cfg),
+file_name=f"{selected_bank}_Calibration_Grid.pdf",
+mime="application/pdf",
+key="dl_cheque_grid",
+use_container_width=True,
+)
+st.divider()
+st.markdown(f"Fine-Tune {selected_bank} Field Coordinates (mm)")
+f1, f2, f3, f4 = st.columns(4)
+cfg["date_x"] = f1.number_input("Date X", value=float(cfg["date_x"]), step=0.5, key=f"{selected_bank}_dx")
+cfg["date_y"] = f1.number_input("Date Y", value=float(cfg["date_y"]), step=0.5, key=f"{selected_bank}_dy")
+cfg["date_box_spacing"] = f1.number_input("Date Digit Spacing", value=float(cfg["date_box_spacing"]), step=0.1, key=f"{selected_bank}_ds")
+cfg["payee_x"] = f2.number_input("Payee X", value=float(cfg["payee_x"]), step=0.5, key=f"{selected_bank}_px")
+cfg["payee_y"] = f2.number_input("Payee Y", value=float(cfg["payee_y"]), step=0.5, key=f"{selected_bank}_py")
+cfg["words_x"] = f3.number_input("Words X", value=float(cfg["words_x"]), step=0.5, key=f"{selected_bank}_wx")
+cfg["words_y"] = f3.number_input("Words Y", value=float(cfg["words_y"]), step=0.5, key=f"{selected_bank}_wy")
+cfg["words_line_height_mm"] = f3.number_input("Words Line Gap", value=float(cfg["words_line_height_mm"]), step=0.5, key=f"{selected_bank}_wl")
+cfg["amount_x"] = f4.number_input("Amount X", value=float(cfg["amount_x"]), step=0.5, key=f"{selected_bank}_ax")
+cfg["amount_y"] = f4.number_input("Amount Y", value=float(cfg["amount_y"]), step=0.5, key=f"{selected_bank}_ay")
+cheque_upload = st.file_uploader(
+"Upload Cheque Payment Schedule (.xlsx, .xls, or .csv)",
+type=["xlsx", "xls", "csv"],
+key="cheque_schedule_upload",
+)
+ch_act1, ch_act2, _ = st.columns([1.8, 2.2, 2.0])
+with ch_act1:
+run_cheques = st.button(
+"Generate Cheques PDF",
+type="primary",
+key="btn_generate_cheques",
+disabled=cheque_upload is None,
+use_container_width=True,
+)
+if run_cheques and cheque_upload:
+try:
+with st.spinner(f"Generating {selected_bank} cheques PDF..."):
+pdf_bytes, crep = CP.generate_cheques(
+cheque_upload.name,
+cheque_upload.getvalue(),
+selected_bank,
+cfg,
+ac_payee_only=ac_payee_only,
+x_offset_mm=x_offset,
+y_offset_mm=y_offset,
+)
+st.session_state.cheque_result = {
+"pdf": pdf_bytes,
+"crep": crep,
+"filename": f"SSP_{selected_bank}Cheques{datetime.now().strftime('%Y-%m-%d')}.pdf",
+}
+except Exception as e:
+st.session_state.cheque_result = None
+st.error(f"Error generating cheques: {e}")
+cres = st.session_state.cheque_result
+with ch_act2:
+if cres is not None:
+st.download_button(
+"Download Cheques PDF",
+cres["pdf"],
+cres["filename"],
+"application/pdf",
+key="dl_cheques_pdf",
+use_container_width=True,
+)
+if cres is not None:
+crep = cres["crep"]
+st.success(
+f"Done: Created {cres['filename']} with {crep['cheque_count']} {crep['bank']} cheque(s)."
+)
+cm1, cm2, cm3 = st.columns(3)
+cm1.metric("Bank", crep["bank"])
+cm2.metric("Cheques", crep["cheque_count"])
+cm3.metric("Total Amount", f"KES {crep['total_amount']:,.2f}")
