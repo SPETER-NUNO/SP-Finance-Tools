@@ -43,8 +43,15 @@ def parse_uploaded_file(uploaded_file):
         with pdfplumber.open(uploaded_file) as pdf:
             for page in pdf.pages:
                 tables = page.extract_tables()
-                for table in tables:
-                    raw_rows.extend(table)
+                if tables:
+                    for table in tables:
+                        raw_rows.extend(table)
+                else:
+                    words_table = page.extract_tables(
+                        table_settings={"vertical_strategy": "text", "horizontal_strategy": "text"}
+                    )
+                    for table in words_table:
+                        raw_rows.extend(table)
 
     return clean_and_structure_table(raw_rows)
 
@@ -54,19 +61,22 @@ def clean_and_structure_table(raw_rows):
     header_idx = None
     header_keywords = {
         "date",
+        "posting",
         "doc",
         "ref",
         "invoice",
+        "external",
         "debit",
         "credit",
         "amount",
         "balance",
         "particulars",
         "details",
+        "description",
         "type",
     }
 
-    for idx, row in enumerate(raw_rows[:30]):
+    for idx, row in enumerate(raw_rows[:35]):
         row_str = " ".join([str(c).lower() for c in row if pd.notna(c)])
         matches = sum(1 for kw in header_keywords if kw in row_str)
         if matches >= 3:
@@ -84,23 +94,34 @@ def clean_and_structure_table(raw_rows):
     col_map = {}
     for col in df.columns:
         cl = col.lower()
-        if "date" in cl and "due" not in cl and "date" not in col_map:
+        if ("posting date" in cl or ("date" in cl and "due" not in cl)) and "date" not in col_map:
             col_map["date"] = col
+        elif any(k in cl for k in ["external doc", "ext. doc"]) and "ext_ref" not in col_map:
+            col_map["ext_ref"] = col
         elif any(k in cl for k in ["doc", "ref", "voucher", "invoice", "no."]) and "ref" not in col_map:
             col_map["ref"] = col
         elif any(k in cl for k in ["desc", "detail", "particular", "narration", "category", "type"]) and "desc" not in col_map:
             col_map["desc"] = col
-        elif "debit" in cl:
+        elif "debit" in cl and "debit" not in col_map:
             col_map["debit"] = col
-        elif "credit" in cl:
+        elif "credit" in cl and "credit" not in col_map:
             col_map["credit"] = col
         elif any(k in cl for k in ["original amount", "signed amount", "amount"]) and "amount" not in col_map:
             col_map["amount"] = col
 
     norm = pd.DataFrame()
     norm["Date"] = pd.to_datetime(df[col_map["date"]], errors="coerce") if "date" in col_map else pd.NaT
-    norm["Reference"] = df[col_map["ref"]].astype(str).str.strip() if "ref" in col_map else ""
-    norm["Description"] = df[col_map["desc"]].astype(str).str.strip() if "desc" in col_map else ""
+
+    if "ext_ref" in col_map and "ref" in col_map:
+        ext_vals = df[col_map["ext_ref"]].fillna("").astype(str).str.strip()
+        doc_vals = df[col_map["ref"]].fillna("").astype(str).str.strip()
+        norm["Reference"] = ext_vals.where(ext_vals != "", doc_vals)
+    elif "ref" in col_map:
+        norm["Reference"] = df[col_map["ref"]].fillna("").astype(str).str.strip()
+    else:
+        norm["Reference"] = ""
+
+    norm["Description"] = df[col_map["desc"]].fillna("").astype(str).str.strip() if "desc" in col_map else ""
 
     def clean_num(series):
         return (
@@ -121,8 +142,7 @@ def clean_and_structure_table(raw_rows):
     else:
         return pd.DataFrame()
 
-    # Filter out summary/total footer rows
-    norm = norm[~norm["Reference"].str.contains("TOTAL|CLOSING|BALANCE|AGING|CURRENT", case=False, na=False)]
+    norm = norm[~norm["Reference"].str.contains("TOTAL|CLOSING|BALANCE|AGING|CURRENT|PAGE", case=False, na=False)]
     norm = norm[~norm["Description"].str.contains("TOTAL|CLOSING|AGING REPORT", case=False, na=False)]
     norm = norm[
         (norm["Debit"] != 0)
@@ -167,6 +187,11 @@ def normalize_ref(ref_str):
 def run_reconciliation(bc_df, vendor_df, mode="Full Year (FY)", fy_start=None, fy_end=None, amt_tolerance=1.0):
     bc = bc_df.copy()
     vnd = vendor_df.copy()
+
+    bc_inv_debits = bc[bc["Category"] == "Amount invoiced"]["Debit"].sum()
+    bc_inv_credits = bc[bc["Category"] == "Amount invoiced"]["Credit"].sum()
+    if bc_inv_credits > bc_inv_debits:
+        bc["Debit"], bc["Credit"] = bc["Credit"].copy(), bc["Debit"].copy()
 
     if mode == "Full Year (FY)" and fy_start and fy_end:
         fy_start = pd.to_datetime(fy_start)
@@ -319,16 +344,20 @@ def generate_audit_excel(vendor_code, vendor_name, mode, summary_df, omitted_df,
 def render_reconciler_ui():
     st.markdown("## Supplier Statement Reconciler (MD365 BC)")
     st.caption(
-        "Upload any supplier Statement of Account (Excel/CSV/PDF) saved with Vendor Code (e.g., V0028) and your Business Central Vendor Ledger."
+        "Upload any supplier Statement of Account (Excel/CSV/PDF) saved with Vendor Code (e.g., V0028) and your Business Central Vendor Ledger (Excel/CSV/PDF)."
     )
 
     vendor_map = load_vendor_master()
 
     col1, col2 = st.columns(2)
     with col1:
-        vendor_file = st.file_uploader("1. Upload Supplier Statement (Excel, CSV, or PDF)", type=["xlsx", "xls", "csv", "pdf"])
+        vendor_file = st.file_uploader(
+            "1. Upload Supplier Statement (Excel, CSV, or PDF)", type=["xlsx", "xls", "csv", "pdf"]
+        )
     with col2:
-        bc_file = st.file_uploader("2. Upload MD365 BC Vendor Ledger (Excel or CSV)", type=["xlsx", "xls", "csv"])
+        bc_file = st.file_uploader(
+            "2. Upload MD365 BC Vendor Ledger (Excel, CSV, or PDF)", type=["xlsx", "xls", "csv", "pdf"]
+        )
 
     mode = st.radio("Reconciliation Mode", ["Any-Time Reconciler", "Full Year (FY)"], horizontal=True)
 
