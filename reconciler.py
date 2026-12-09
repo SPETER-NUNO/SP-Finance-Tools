@@ -86,7 +86,20 @@ def clean_and_structure_table(raw_rows):
     if header_idx is None:
         return pd.DataFrame()
 
-    headers = [str(c).strip() if pd.notna(c) else f"Col_{i}" for i, c in enumerate(raw_rows[header_idx])]
+    raw_headers = [
+        str(c).strip() if pd.notna(c) and str(c).strip() != "" else f"Col_{i}"
+        for i, c in enumerate(raw_rows[header_idx])
+    ]
+    seen = {}
+    headers = []
+    for h in raw_headers:
+        if h in seen:
+            seen[h] += 1
+            headers.append(f"{h}_{seen[h]}")
+        else:
+            seen[h] = 0
+            headers.append(h)
+
     data = raw_rows[header_idx + 1 :]
     df = pd.DataFrame(data, columns=headers)
     df = df.dropna(how="all")
@@ -124,13 +137,16 @@ def clean_and_structure_table(raw_rows):
     norm["Description"] = df[col_map["desc"]].fillna("").astype(str).str.strip() if "desc" in col_map else ""
 
     def clean_num(series):
-        return (
-            series.astype(str)
+        if isinstance(series, pd.DataFrame):
+            series = series.iloc[:, 0]
+        cleaned = (
+            series.fillna("")
+            .astype(str)
             .str.replace(r"[^\d\.\-\(\)]", "", regex=True)
             .str.replace(r"\((.*)\)", r"-\1", regex=True)
-            .replace(["", "-", "."], "0")
-            .apply(lambda x: float(x) if re.match(r"^-?\d+(\.\d+)?$", x) else 0.0)
+            .replace(["", "-", ".", "nan", "None"], "0")
         )
+        return pd.to_numeric(cleaned, errors="coerce").fillna(0.0)
 
     if "debit" in col_map and "credit" in col_map:
         norm["Debit"] = clean_num(df[col_map["debit"]]).abs()
