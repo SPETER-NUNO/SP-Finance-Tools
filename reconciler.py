@@ -5,7 +5,6 @@ import pandas as pd
 import pdfplumber
 import streamlit as st
 
-# --- 1. VENDOR MASTER LOOKUP ---
 @st.cache_data
 def load_vendor_master(csv_path="Vendors.csv"):
     try:
@@ -16,29 +15,93 @@ def load_vendor_master(csv_path="Vendors.csv"):
         return {}
 
 
-def detect_vendor_from_filename(filename, vendor_map):
-    match = re.search(r"(V\d{4})", filename.upper())
-    if match:
-        code = match.group(1)
-        return code, vendor_map.get(code, "Unknown Vendor")
-    return None, "Unknown Vendor"
+def extract_vendor_code(text):
+    match = re.search(r"(V\d{4})", str(text).upper())
+    return match.group(1) if match else None
 
 
-# --- 2. UNIVERSAL FILE PARSER (EXCEL, CSV, PDF) ---
-def parse_uploaded_file(uploaded_file, is_bc=False):
+def parse_vendor_workbook(uploaded_file, vendor_map):
+    name = uploaded_file.name.lower()
+    results = {}
+
+    if name.endswith((".xlsx", ".xls")):
+        xls = pd.ExcelFile(uploaded_file)
+        code_sheets = [s for s in xls.sheet_names if extract_vendor_code(s) is not None]
+
+        if code_sheets:
+            for sheet in code_sheets:
+                v_code = extract_vendor_code(sheet)
+                raw_rows = xls.parse(sheet, header=None).values.tolist()
+                parsed_df = clean_and_structure_table(raw_rows, is_bc=False)
+                if not parsed_df.empty:
+                    results[v_code] = {
+                        "name": vendor_map.get(v_code, sheet),
+                        "df": parsed_df,
+                        "source": f"Sheet: {sheet}",
+                    }
+            return results
+
+        v_code = extract_vendor_code(uploaded_file.name) or "VENDOR"
+        best_sheet = max(xls.sheet_names, key=lambda s: len(xls.parse(s, header=None)))
+        raw_rows = xls.parse(best_sheet, header=None).values.tolist()
+        parsed_df = clean_and_structure_table(raw_rows, is_bc=False)
+        if not parsed_df.empty:
+            results[v_code] = {
+                "name": vendor_map.get(v_code, "Unknown Vendor"),
+                "df": parsed_df,
+                "source": f"File: {uploaded_file.name}",
+            }
+        return results
+
+    elif name.endswith(".csv"):
+        v_code = extract_vendor_code(uploaded_file.name) or "VENDOR"
+        raw_rows = pd.read_csv(uploaded_file, header=None).values.tolist()
+        parsed_df = clean_and_structure_table(raw_rows, is_bc=False)
+        if not parsed_df.empty:
+            results[v_code] = {
+                "name": vendor_map.get(v_code, "Unknown Vendor"),
+                "df": parsed_df,
+                "source": f"File: {uploaded_file.name}",
+            }
+        return results
+
+    elif name.endswith(".pdf"):
+        v_code = extract_vendor_code(uploaded_file.name) or "VENDOR"
+        raw_rows = []
+        with pdfplumber.open(uploaded_file) as pdf:
+            for page in pdf.pages:
+                tables = page.extract_tables()
+                if tables:
+                    for table in tables:
+                        raw_rows.extend(table)
+                else:
+                    words_table = page.extract_tables(
+                        table_settings={"vertical_strategy": "text", "horizontal_strategy": "text"}
+                    )
+                    for table in words_table:
+                        raw_rows.extend(table)
+        parsed_df = clean_and_structure_table(raw_rows, is_bc=False)
+        if not parsed_df.empty:
+            results[v_code] = {
+                "name": vendor_map.get(v_code, "Unknown Vendor"),
+                "df": parsed_df,
+                "source": f"File: {uploaded_file.name}",
+            }
+        return results
+
+    return results
+
+
+def parse_bc_ledger_file(uploaded_file):
     name = uploaded_file.name.lower()
     raw_rows = []
 
     if name.endswith(".csv"):
-        df = pd.read_csv(uploaded_file, header=None)
-        raw_rows = df.values.tolist()
-
+        raw_rows = pd.read_csv(uploaded_file, header=None).values.tolist()
     elif name.endswith((".xlsx", ".xls")):
         xls = pd.ExcelFile(uploaded_file)
         best_sheet = max(xls.sheet_names, key=lambda s: len(xls.parse(s, header=None)))
-        df = xls.parse(best_sheet, header=None)
-        raw_rows = df.values.tolist()
-
+        raw_rows = xls.parse(best_sheet, header=None).values.tolist()
     elif name.endswith(".pdf"):
         with pdfplumber.open(uploaded_file) as pdf:
             for page in pdf.pages:
@@ -53,7 +116,7 @@ def parse_uploaded_file(uploaded_file, is_bc=False):
                     for table in words_table:
                         raw_rows.extend(table)
 
-    return clean_and_structure_table(raw_rows, is_bc=is_bc)
+    return clean_and_structure_table(raw_rows, is_bc=True)
 
 
 def clean_num(series):
@@ -70,7 +133,6 @@ def clean_num(series):
 
 
 def clean_and_structure_table(raw_rows, is_bc=False):
-    """Finds the true header row and normalizes columns into Date, Ref, Desc, Debit, Credit."""
     header_idx = None
     header_keywords = {
         "date",
@@ -118,7 +180,6 @@ def clean_and_structure_table(raw_rows, is_bc=False):
     df = pd.DataFrame(data, columns=headers)
     df = df.dropna(how="all")
 
-    # Drop side-by-side summary columns if present (e.g., Col_7, Col_8, SUMMARY, AMOUNT in vendor sheets)
     for idx_c, col in enumerate(df.columns):
         if str(col).upper() == "SUMMARY" and idx_c >= 6:
             df = df.iloc[:, :idx_c]
@@ -127,7 +188,9 @@ def clean_and_structure_table(raw_rows, is_bc=False):
     col_map = {}
     for col in df.columns:
         cl = col.lower().strip()
-        if cl == "posting date" and "post_date" not in col_map:
+        if cl in ("vendor no.", "vendor no", "vendor code", "creditor no.", "creditor no") and "vendor_code" not in col_map:
+            col_map["vendor_code"] = col
+        elif cl == "posting date" and "post_date" not in col_map:
             col_map["post_date"] = col
         elif cl == "document date" and "doc_date" not in col_map:
             col_map["doc_date"] = col
@@ -152,7 +215,11 @@ def clean_and_structure_table(raw_rows, is_bc=False):
 
     norm = pd.DataFrame()
 
-    # Date resolution: prefer Document Date when available for BC so supplier invoice dates align, fallback to Posting Date
+    if "vendor_code" in col_map:
+        norm["Vendor_Code"] = df[col_map["vendor_code"]].fillna("").astype(str).str.strip().str.upper()
+    else:
+        norm["Vendor_Code"] = ""
+
     if is_bc and "doc_date" in col_map and "post_date" in col_map:
         d_doc = pd.to_datetime(df[col_map["doc_date"]], errors="coerce")
         d_post = pd.to_datetime(df[col_map["post_date"]], errors="coerce")
@@ -168,7 +235,6 @@ def clean_and_structure_table(raw_rows, is_bc=False):
         norm["Date"] = pd.NaT
         norm["Posting_Date"] = pd.NaT
 
-    # Reference resolution
     if "ext_ref" in col_map and "ref" in col_map:
         ext_vals = df[col_map["ext_ref"]].fillna("").astype(str).str.strip()
         doc_vals = df[col_map["ref"]].fillna("").astype(str).str.strip()
@@ -190,8 +256,6 @@ def clean_and_structure_table(raw_rows, is_bc=False):
         d_raw = clean_num(df[col_map["debit"]])
         c_raw = clean_num(df[col_map["credit"]])
         if is_bc:
-            # In MD365 BC: Debit Amount = Payments/Credit Memos (reduces liability); Credit Amount = Invoices (increases liability)
-            # We flip BC into Statement Perspective: Debit = Invoices (+), Credit = Payments/CN (-)
             norm["Debit"] = c_raw.abs()
             norm["Credit"] = d_raw.abs()
         else:
@@ -200,7 +264,6 @@ def clean_and_structure_table(raw_rows, is_bc=False):
     elif "amount" in col_map:
         amt = clean_num(df[col_map["amount"]])
         if is_bc:
-            # In MD365 BC: Invoices are negative, Payments are positive -> flip to Statement Perspective
             norm["Debit"] = amt.apply(lambda x: abs(x) if x < 0 else 0.0)
             norm["Credit"] = amt.apply(lambda x: x if x > 0 else 0.0)
         else:
@@ -211,15 +274,12 @@ def clean_and_structure_table(raw_rows, is_bc=False):
 
     norm["Stmt_Balance"] = clean_num(df[col_map["balance"]]) if "balance" in col_map else 0.0
 
-    # Filter out footer/total rows
     norm = norm[~norm["Reference"].str.contains("TOTAL|CLOSING|AGING|CURRENT|PAGE", case=False, na=False)]
     norm = norm[~norm["Description"].str.contains("TOTAL|CLOSING|AGING REPORT", case=False, na=False)]
 
-    # Keep opening balance rows even if Debit/Credit are 0 (when balance column holds opening balance)
     is_open = (norm["Reference"] + " " + norm["Description"]).str.contains("OPENING|B/F|B/D|BROUGHT FORWARD|INITIAL", case=False, na=False)
     norm = norm[(norm["Debit"] != 0) | (norm["Credit"] != 0) | is_open].copy()
 
-    # For Opening Balance rows where Debit & Credit are 0, pull from Stmt_Balance
     for idx, r in norm[is_open].iterrows():
         if r["Debit"] == 0 and r["Credit"] == 0 and r["Stmt_Balance"] != 0:
             if r["Stmt_Balance"] > 0:
@@ -256,7 +316,6 @@ def normalize_ref(ref_str):
     s = str(ref_str).strip().upper()
     if not s:
         return ""
-    # Handle slash formats like SI046/2025 -> extract 'SI046' and '46' instead of '2025'
     if "/" in s:
         left_part = s.split("/")[0]
         digits = re.findall(r"\d+", left_part)
@@ -269,12 +328,10 @@ def normalize_ref(ref_str):
     return longest.lstrip("0") or "0"
 
 
-# --- 3. RECONCILIATION ENGINE ---
 def run_reconciliation(bc_df, vendor_df, mode="Full Year (FY)", fy_start=None, fy_end=None, amt_tolerance=1.0):
     bc = bc_df.copy()
     vnd = vendor_df.copy()
 
-    # Extract explicit BAL B/D rows first
     bc_open_rows = bc[bc["Category"] == "BAL B/D"]
     vnd_open_rows = vnd[vnd["Category"] == "BAL B/D"]
 
@@ -301,7 +358,6 @@ def run_reconciliation(bc_df, vendor_df, mode="Full Year (FY)", fy_start=None, f
     vnd["Status"] = "NOT BOOKED IN BC"
     vnd["Matched_BC_Ref"] = ""
 
-    # Pass 1: Exact Reference + Amount Match
     for v_idx, v_row in vnd.iterrows():
         v_amt = v_row["Debit"] if v_row["Debit"] > 0 else v_row["Credit"]
         v_is_debit = v_row["Debit"] > 0
@@ -323,7 +379,6 @@ def run_reconciliation(bc_df, vendor_df, mode="Full Year (FY)", fy_start=None, f
             vnd.at[v_idx, "Status"] = "Matched"
             vnd.at[v_idx, "Matched_BC_Ref"] = f"{bc.at[best_match_idx, 'BC_Doc_No']} ({bc.at[best_match_idx, 'Reference']})"
 
-    # Pass 2: Amount + Date Proximity (within 45 days for cheques/KRA invoices)
     for v_idx, v_row in vnd[vnd["Status"] == "NOT BOOKED IN BC"].iterrows():
         v_amt = v_row["Debit"] if v_row["Debit"] > 0 else v_row["Credit"]
         v_is_debit = v_row["Debit"] > 0
@@ -396,19 +451,13 @@ def run_reconciliation(bc_df, vendor_df, mode="Full Year (FY)", fy_start=None, f
     return summary_df, omitted_in_bc, unmatched_in_bc, vnd
 
 
-# --- 4. AUDIT-READY EXCEL GENERATOR ---
 def generate_audit_excel(vendor_code, vendor_name, mode, summary_df, omitted_df, unmatched_bc_df, full_recon_df):
     output = io.BytesIO()
     with pd.ExcelWriter(output, engine="xlsxwriter") as writer:
         workbook = writer.book
-
-        header_fmt = workbook.add_format(
-            {"bold": True, "bg_color": "#1B263B", "font_color": "white", "border": 1, "align": "center"}
-        )
+        header_fmt = workbook.add_format({"bold": True, "bg_color": "#1B263B", "font_color": "white", "border": 1, "align": "center"})
         num_fmt = workbook.add_format({"num_format": "#,##0.00", "border": 1})
-        total_fmt = workbook.add_format(
-            {"bold": True, "num_format": "#,##0.00", "top": 1, "bottom": 6, "bg_color": "#F0F4F8"}
-        )
+        total_fmt = workbook.add_format({"bold": True, "num_format": "#,##0.00", "top": 1, "bottom": 6, "bg_color": "#F0F4F8"})
         title_fmt = workbook.add_format({"bold": True, "font_size": 14, "font_color": "#1B263B"})
 
         ws1 = workbook.add_worksheet("Reconciliation Summary")
@@ -422,12 +471,7 @@ def generate_audit_excel(vendor_code, vendor_name, mode, summary_df, omitted_df,
             is_last = row_num == len(summary_df) - 1
             for col_num, val in enumerate(row_data):
                 if col_num == 0:
-                    ws1.write(
-                        row_num + 5,
-                        col_num,
-                        val,
-                        total_fmt if is_last else workbook.add_format({"bold": True, "border": 1}),
-                    )
+                    ws1.write(row_num + 5, col_num, val, total_fmt if is_last else workbook.add_format({"bold": True, "border": 1}))
                 else:
                     ws1.write(row_num + 5, col_num, val, total_fmt if is_last else num_fmt)
 
@@ -441,11 +485,108 @@ def generate_audit_excel(vendor_code, vendor_name, mode, summary_df, omitted_df,
     return output.getvalue()
 
 
-# --- 5. STREAMLIT UI RENDERER ---
+def generate_batch_audit_excel(batch_results, mode):
+    output = io.BytesIO()
+    with pd.ExcelWriter(output, engine="xlsxwriter") as writer:
+        workbook = writer.book
+        header_fmt = workbook.add_format({"bold": True, "bg_color": "#1B263B", "font_color": "white", "border": 1, "align": "center"})
+        num_fmt = workbook.add_format({"num_format": "#,##0.00", "border": 1})
+        bold_fmt = workbook.add_format({"bold": True, "border": 1})
+        total_fmt = workbook.add_format({"bold": True, "num_format": "#,##0.00", "top": 1, "bottom": 6, "bg_color": "#F0F4F8"})
+        title_fmt = workbook.add_format({"bold": True, "font_size": 14, "font_color": "#1B263B"})
+        sub_fmt = workbook.add_format({"bold": True, "font_size": 11, "font_color": "#0E7C66"})
+
+        master_rows = []
+        for v_code, res in batch_results.items():
+            s_df = res["summary_df"]
+            closing = s_df[s_df["SUMMARY"] == "Closing Balance"].iloc[0]
+            master_rows.append(
+                {
+                    "Vendor Code": v_code,
+                    "Vendor Name": res["name"],
+                    "Jaza BC Closing": closing["JAZA"],
+                    "Vendor SOA Closing": closing["VENDOR"],
+                    "Total Variance": closing["VARIANCE"],
+                    "Not Booked in BC": closing["NOT BOOKED IN BC"],
+                    "Omitted Items Count": len(res["omitted_df"]),
+                }
+            )
+        master_df = pd.DataFrame(master_rows)
+
+        ws_master = workbook.add_worksheet("MASTER SUMMARY")
+        ws_master.write("A1", "MASTER SUPPLIER RECONCILIATION SUMMARY", title_fmt)
+        ws_master.write("A2", f"Mode: {mode} | Vendors Reconciled: {len(batch_results)} | Generated: {datetime.now().strftime('%Y-%m-%d %H:%M')}")
+
+        for col_num, col_name in enumerate(master_df.columns):
+            ws_master.write(4, col_num, col_name, header_fmt)
+        for row_num, row_data in master_df.iterrows():
+            for col_num, val in enumerate(row_data):
+                if col_num in (0, 1):
+                    ws_master.write(row_num + 5, col_num, val, bold_fmt)
+                elif col_num == 6:
+                    ws_master.write(row_num + 5, col_num, val, workbook.add_format({"border": 1, "align": "center"}))
+                else:
+                    ws_master.write(row_num + 5, col_num, val, num_fmt)
+
+        ws_master.set_column("A:A", 14)
+        ws_master.set_column("B:B", 34)
+        ws_master.set_column("C:G", 20)
+
+        all_omitted = []
+        for v_code, res in batch_results.items():
+            if not res["omitted_df"].empty:
+                temp_o = res["omitted_df"].copy()
+                temp_o.insert(0, "Vendor_Name", res["name"])
+                temp_o.insert(0, "Vendor_Code", v_code)
+                all_omitted.append(temp_o)
+        if all_omitted:
+            pd.concat(all_omitted, ignore_index=True).to_excel(writer, sheet_name="ALL NOT BOOKED IN BC", index=False)
+
+        for v_code, res in batch_results.items():
+            tab_name = f"{v_code}"[:31]
+            ws = workbook.add_worksheet(tab_name)
+            ws.write("A1", f"{v_code} — {res['name']}", title_fmt)
+            ws.write("A2", f"Mode: {mode}")
+
+            s_df = res["summary_df"]
+            for c_idx, c_name in enumerate(s_df.columns):
+                ws.write(3, c_idx, c_name, header_fmt)
+            for r_idx, r_data in s_df.iterrows():
+                is_last = r_idx == len(s_df) - 1
+                for c_idx, val in enumerate(r_data):
+                    if c_idx == 0:
+                        ws.write(r_idx + 4, c_idx, val, total_fmt if is_last else bold_fmt)
+                    else:
+                        ws.write(r_idx + 4, c_idx, val, total_fmt if is_last else num_fmt)
+
+            start_row = 12
+            ws.write(start_row, 0, f"ITEMS ON SUPPLIER SOA — NOT BOOKED IN BC ({len(res['omitted_df'])} items)", sub_fmt)
+            o_cols = ["Date", "Reference", "Description", "Category", "Debit", "Credit"]
+            for c_idx, c_name in enumerate(o_cols):
+                ws.write(start_row + 1, c_idx, c_name, header_fmt)
+
+            for r_idx, (_, r_data) in enumerate(res["omitted_df"].iterrows()):
+                for c_idx, c_name in enumerate(o_cols):
+                    val = r_data[c_name]
+                    if c_name == "Date":
+                        val = val.strftime("%Y-%m-%d") if pd.notna(val) else ""
+                    if c_name in ("Debit", "Credit"):
+                        ws.write(start_row + 2 + r_idx, c_idx, val, num_fmt)
+                    else:
+                        ws.write(start_row + 2 + r_idx, c_idx, val, workbook.add_format({"border": 1}))
+
+            ws.set_column("A:A", 20)
+            ws.set_column("B:B", 22)
+            ws.set_column("C:C", 34)
+            ws.set_column("D:F", 18)
+
+    return output.getvalue()
+
+
 def render_reconciler_ui():
     st.markdown("## Supplier Statement Reconciler (MD365 BC)")
     st.caption(
-        "Upload any supplier Statement of Account (Excel/CSV/PDF) saved with Vendor Code (e.g., V0028) and your Business Central Vendor Ledger (Excel/CSV/PDF)."
+        "Supports single supplier files (e.g. V0188.xlsx / .pdf) OR a multi-sheet Master Workbook where each sheet tab is named by Vendor Code (e.g. V0188, V0028)."
     )
 
     vendor_map = load_vendor_master()
@@ -453,11 +594,11 @@ def render_reconciler_ui():
     col1, col2 = st.columns(2)
     with col1:
         vendor_file = st.file_uploader(
-            "1. Upload Supplier Statement (Excel, CSV, or PDF)", type=["xlsx", "xls", "csv", "pdf"]
+            "1. Upload Supplier Statement(s) (Single File or Multi-Sheet Excel)", type=["xlsx", "xls", "csv", "pdf"]
         )
     with col2:
         bc_file = st.file_uploader(
-            "2. Upload MD365 BC Vendor Ledger (Excel, CSV, or PDF)", type=["xlsx", "xls", "csv", "pdf"]
+            "2. Upload MD365 BC Vendor Ledger (Single or Filtered Multi-Vendor Export)", type=["xlsx", "xls", "csv", "pdf"]
         )
 
     mode = st.radio("Reconciliation Mode", ["Any-Time Reconciler", "Full Year (FY)"], horizontal=True)
@@ -475,50 +616,117 @@ def render_reconciler_ui():
         amt_tol = st.number_input("Rounding Tolerance (KES)", value=1.00, step=0.50)
 
     if vendor_file and bc_file:
-        v_code, v_name = detect_vendor_from_filename(vendor_file.name, vendor_map)
-        st.info(f"**Detected Supplier:** `{v_code or 'Not in filename'}` — **{v_name}**")
+        vendor_dict = parse_vendor_workbook(vendor_file, vendor_map)
+        if not vendor_dict:
+            st.error("Could not detect any valid transaction tables or vendor sheet tabs in the Supplier Statement file.")
+            return
+
+        detected_list = [f"`{k}` ({v['name']})" for k, v in vendor_dict.items()]
+        st.info(f"**Detected {len(vendor_dict)} Supplier Statement(s):** " + ", ".join(detected_list))
 
         if st.button("Run Audit Reconciliation", type="primary"):
-            with st.spinner("Parsing statements and matching ledger entries..."):
-                vnd_df = parse_uploaded_file(vendor_file, is_bc=False)
-                bc_df = parse_uploaded_file(bc_file, is_bc=True)
-
-                if vnd_df.empty or bc_df.empty:
-                    st.error(
-                        "Could not automatically detect transaction tables. Ensure the files contain clear Date, Reference, and Debit/Credit columns."
-                    )
+            with st.spinner("Parsing statements and matching MD365 BC ledger entries..."):
+                bc_full_df = parse_bc_ledger_file(bc_file)
+                if bc_full_df.empty:
+                    st.error("Could not detect transaction rows in the MD365 BC Vendor Ledger file.")
                     return
 
-                summary_df, omitted_df, unmatched_bc_df, full_trail = run_reconciliation(
-                    bc_df, vnd_df, mode=mode, fy_start=fy_start, fy_end=fy_end, amt_tolerance=amt_tol
-                )
+                has_bc_vendor_col = "Vendor_Code" in bc_full_df.columns and (bc_full_df["Vendor_Code"] != "").any()
+                batch_results = {}
 
-                st.subheader("Executive Reconciliation Summary")
-                st.dataframe(
-                    summary_df.style.format(
-                        {"JAZA": "{:,.2f}", "VENDOR": "{:,.2f}", "VARIANCE": "{:,.2f}", "NOT BOOKED IN BC": "{:,.2f}"}
-                    ),
-                    use_container_width=True,
-                )
+                for v_code, v_info in vendor_dict.items():
+                    if has_bc_vendor_col and v_code != "VENDOR":
+                        bc_sub = bc_full_df[bc_full_df["Vendor_Code"] == v_code].copy()
+                    else:
+                        bc_sub = bc_full_df.copy()
 
-                st.subheader(f"Items on Supplier SOA — NOT BOOKED IN BC ({len(omitted_df)} items)")
-                st.dataframe(
-                    omitted_df[["Date", "Reference", "Description", "Category", "Debit", "Credit"]],
-                    use_container_width=True,
-                )
+                    summary_df, omitted_df, unmatched_bc_df, full_trail = run_reconciliation(
+                        bc_sub, v_info["df"], mode=mode, fy_start=fy_start, fy_end=fy_end, amt_tolerance=amt_tol
+                    )
+                    batch_results[v_code] = {
+                        "name": v_info["name"],
+                        "summary_df": summary_df,
+                        "omitted_df": omitted_df,
+                        "unmatched_bc_df": unmatched_bc_df,
+                        "full_trail": full_trail,
+                    }
 
-                with st.expander(f"Items in Jaza BC Ledger Only / Timing Differences ({len(unmatched_bc_df)} items)"):
+                if len(batch_results) == 1:
+                    v_code = next(iter(batch_results))
+                    res = batch_results[v_code]
+                    st.subheader(f"Executive Reconciliation Summary — {v_code} ({res['name']})")
                     st.dataframe(
-                        unmatched_bc_df[["Date", "Reference", "Description", "Category", "Debit", "Credit"]],
+                        res["summary_df"].style.format(
+                            {"JAZA": "{:,.2f}", "VENDOR": "{:,.2f}", "VARIANCE": "{:,.2f}", "NOT BOOKED IN BC": "{:,.2f}"}
+                        ),
+                        use_container_width=True,
+                    )
+                    st.subheader(f"Items on Supplier SOA — NOT BOOKED IN BC ({len(res['omitted_df'])} items)")
+                    st.dataframe(
+                        res["omitted_df"][["Date", "Reference", "Description", "Category", "Debit", "Credit"]],
+                        use_container_width=True,
+                    )
+                    with st.expander(f"Items in Jaza BC Ledger Only / Timing Differences ({len(res['unmatched_bc_df'])} items)"):
+                        st.dataframe(
+                            res["unmatched_bc_df"][["Date", "Reference", "Description", "Category", "Debit", "Credit"]],
+                            use_container_width=True,
+                        )
+                    excel_bytes = generate_audit_excel(
+                        v_code, res["name"], mode, res["summary_df"], res["omitted_df"], res["unmatched_bc_df"], res["full_trail"]
+                    )
+                    st.download_button(
+                        label="Download Audit-Ready Reconciliation Pack (.xlsx)",
+                        data=excel_bytes,
+                        file_name=f"Recon_{v_code}_{datetime.now().strftime('%Y%m%d')}.xlsx",
+                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    )
+                else:
+                    st.subheader(f"Master Summary ({len(batch_results)} Suppliers Reconciled)")
+                    master_preview = []
+                    for v_code, res in batch_results.items():
+                        closing = res["summary_df"][res["summary_df"]["SUMMARY"] == "Closing Balance"].iloc[0]
+                        master_preview.append(
+                            {
+                                "Vendor Code": v_code,
+                                "Vendor Name": res["name"],
+                                "Jaza BC Closing": closing["JAZA"],
+                                "Vendor SOA Closing": closing["VENDOR"],
+                                "Variance": closing["VARIANCE"],
+                                "Not Booked in BC": closing["NOT BOOKED IN BC"],
+                                "Omitted Items": len(res["omitted_df"]),
+                            }
+                        )
+                    st.dataframe(
+                        pd.DataFrame(master_preview).style.format(
+                            {
+                                "Jaza BC Closing": "{:,.2f}",
+                                "Vendor SOA Closing": "{:,.2f}",
+                                "Variance": "{:,.2f}",
+                                "Not Booked in BC": "{:,.2f}",
+                            }
+                        ),
                         use_container_width=True,
                     )
 
-                excel_bytes = generate_audit_excel(
-                    v_code or "VENDOR", v_name, mode, summary_df, omitted_df, unmatched_bc_df, full_trail
-                )
-                st.download_button(
-                    label="Download Audit-Ready Reconciliation Pack (.xlsx)",
-                    data=excel_bytes,
-                    file_name=f"Recon_{v_code or 'Supplier'}_{datetime.now().strftime('%Y%m%d')}.xlsx",
-                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                )
+                    for v_code, res in batch_results.items():
+                        with st.expander(f"{v_code} — {res['name']} ({len(res['omitted_df'])} omitted items)"):
+                            st.dataframe(
+                                res["summary_df"].style.format(
+                                    {"JAZA": "{:,.2f}", "VENDOR": "{:,.2f}", "VARIANCE": "{:,.2f}", "NOT BOOKED IN BC": "{:,.2f}"}
+                                ),
+                                use_container_width=True,
+                            )
+                            if not res["omitted_df"].empty:
+                                st.markdown("**Not Booked in BC:**")
+                                st.dataframe(
+                                    res["omitted_df"][["Date", "Reference", "Description", "Category", "Debit", "Credit"]],
+                                    use_container_width=True,
+                                )
+
+                    batch_bytes = generate_batch_audit_excel(batch_results, mode)
+                    st.download_button(
+                        label="Download Master Multi-Vendor Audit Pack (.xlsx)",
+                        data=batch_bytes,
+                        file_name=f"Master_Supplier_Recon_{datetime.now().strftime('%Y%m%d')}.xlsx",
+                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    )
