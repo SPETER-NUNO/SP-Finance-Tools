@@ -7,6 +7,7 @@ import consolidate as C
 import branch_sales as BS
 import voucher_printer as VP
 import cheque_printer as CP
+import reconciler as RC
 
 st.set_page_config(
     page_title="SSP Finance Tools",
@@ -123,9 +124,9 @@ if st.session_state.active_tool is None:
         st.markdown(
             '<div class="ssp-benefits-card"><div class="ssp-benefits-title">Why Use SSP Finance Tools?</div>'
             '<ul class="ssp-benefit-list">'
-            "<li><strong>Efficiency:</strong> Consolidates multi-branch statements, daily POS exports, payment vouchers, and cheques in seconds.</li>"
+            "<li><strong>Efficiency:</strong> Consolidates multi-branch statements, supplier ledgers, daily POS exports, vouchers, and cheques in seconds.</li>"
             "<li><strong>Time Saving:</strong> Eliminates manual copy-pasting, sheet renaming, voucher typing, and handwritten cheques.</li>"
-            "<li><strong>Data Accuracy:</strong> Deduplicates repeated store entries and flags unmapped POS codes automatically.</li>"
+            "<li><strong>Data Accuracy:</strong> Deduplicates repeated store entries and flags omitted supplier transactions automatically.</li>"
             "<li><strong>Audit Clarity:</strong> Produces consistent summary sheets, totals, and print-ready documents every run.</li>"
             "</ul>" + BENEFITS_CURVES_SVG + "</div>",
             unsafe_allow_html=True,
@@ -133,7 +134,7 @@ if st.session_state.active_tool is None:
 
     with right_col:
         st.markdown("#### Select a Tool")
-        h_col1, h_col2, h_col3, h_col4 = st.columns(4, vertical_alignment="center")
+        h_col1, h_col2, h_col3, h_col4, h_col5 = st.columns(5, vertical_alignment="center")
         with h_col1:
             st.markdown(
                 '<div class="ssp-tool-header"><span class="ssp-tool-circle">📒</span>'
@@ -158,8 +159,14 @@ if st.session_state.active_tool is None:
                 '<span class="ssp-tool-label">Cheque Printer</span></div>',
                 unsafe_allow_html=True,
             )
+        with h_col5:
+            st.markdown(
+                '<div class="ssp-tool-header"><span class="ssp-tool-circle">⚖️</span>'
+                '<span class="ssp-tool-label">Supplier Statement Reconciler</span></div>',
+                unsafe_allow_html=True,
+            )
 
-        b_col1, b_col2, b_col3, b_col4 = st.columns(4)
+        b_col1, b_col2, b_col3, b_col4, b_col5 = st.columns(5)
         with b_col1:
             if st.button("Open M-Pesa Consolidator", key="select_tool_mpesa", type="primary", use_container_width=True):
                 st.session_state.active_tool = "mpesa"
@@ -175,6 +182,10 @@ if st.session_state.active_tool is None:
         with b_col4:
             if st.button("Open Cheque Printer", key="select_tool_cheques", type="primary", use_container_width=True):
                 st.session_state.active_tool = "cheques"
+                st.rerun()
+        with b_col5:
+            if st.button("Open Supplier Reconciler", key="select_tool_reconciler", type="primary", use_container_width=True):
+                st.session_state.active_tool = "reconciler"
                 st.rerun()
 
     st.divider()
@@ -377,9 +388,11 @@ else:
             if srep.get("duplicate_stores"):
                 has_diff = any("DIFFERENT" in item for item in srep["duplicate_stores"])
                 box = st.warning if has_diff else st.info
-                bullet_list = "\n- ".join(srep["duplicate_stores"])
+                bullet_list = "
+- ".join(srep["duplicate_stores"])
                 box(
-                    "Duplicate store entries detected (only one sheet's values were used):\n- "
+                    "Duplicate store entries detected (only one sheet's values were used):
+- "
                     + bullet_list
                 )
             if srep["unmapped_codes"]:
@@ -485,3 +498,11 @@ else:
 
     elif st.session_state.active_tool == "cheques":
         CP.render_cheque_printer(st, datetime)
+
+    elif st.session_state.active_tool == "reconciler":
+        st.markdown(
+            '<div class="ssp-tool-banner"><div class="ssp-tool-banner-title">⚖️ Supplier Statement Reconciler</div>'
+            '<div class="ssp-tool-banner-sub">Reconcile any supplier SOA (Excel/CSV/PDF) against MD365 Business Central Vendor Ledger entries.</div></div>',
+            unsafe_allow_html=True,
+        )
+        RC.render_reconciler_ui()
