@@ -19,19 +19,19 @@ st.set_page_config(
 )
 
 # ---------------- IMAGE & AUTHENTICATION CONFIG ----------------
-LOGO_FILENAME = "logo.jpeg"  # <-- CHANGE THIS to your exact uploaded image filename
+LOGO_FILENAME = "SSP.jpg"  # Matches your uploaded SSP JPEG file
 
 CREDENTIALS = {
     "usernames": {
         "simon": {
             "email": "simonpirato@gmail.com",
             "name": "Simon Peter",
-            "password": "simonpeter@jaza.ke",  # <-- CHANGE THIS PASSWORD
+            "password": "YourPassword123",  # <-- CHANGE THIS PASSWORD
         },
         "boss": {
-            "email": "andrew@jaza.ke",
-            "name": "Andrew Korir",
-            "password": "andrew@jaza.ke",  # <-- CHANGE THIS PASSWORD
+            "email": "manager@ssp.com",
+            "name": "Finance Manager",
+            "password": "BossPassword123",  # <-- CHANGE THIS PASSWORD
         },
     }
 }
@@ -40,7 +40,7 @@ CREDENTIALS = {
 CONTACT_PHONE = "+254742279984"
 CONTACT_WHATSAPP = "254742279984"
 CONTACT_EMAIL = "simonpirato@gmail.com"
-CONTACT_LINKEDIN = "https://www.linkedin.com/in/simon-peter-519800324/"
+CONTACT_LINKEDIN = "https://www.linkedin.com/in/simon pirato"
 CONTACT_STREAMLIT = "https://share.streamlit.io/user/speter-nuno"
 
 APP_DIR = Path(__file__).resolve().parent
@@ -64,12 +64,13 @@ def read_disk_bytes(path_str: str) -> bytes:
 
 @st.cache_data
 def get_logo_base64(filename: str) -> str | None:
-    img_path = APP_DIR / filename
-    if img_path.exists():
-        ext = img_path.suffix.lower().lstrip(".")
-        mime = "jpeg" if ext in ("jpg", "jpeg") else ext
-        b64 = base64.b64encode(img_path.read_bytes()).decode("utf-8")
-        return f"data:image/{mime};base64,{b64}"
+    for candidate in (filename, filename.lower(), filename.upper(), "SSP.jpeg", "ssp.jpeg"):
+        img_path = APP_DIR / candidate
+        if img_path.exists():
+            ext = img_path.suffix.lower().lstrip(".")
+            mime = "jpeg" if ext in ("jpg", "jpeg") else ext
+            b64 = base64.b64encode(img_path.read_bytes()).decode("utf-8")
+            return f"data:image/{mime};base64,{b64}"
     return None
 
 
@@ -89,6 +90,29 @@ def load_css() -> None:
     css_path = APP_DIR / "style.css"
     if css_path.exists():
         st.markdown(f"<style>{css_path.read_text(encoding='utf-8')}</style>", unsafe_allow_html=True)
+    # Fix Login & Logout button contrast and label visibility
+    st.markdown(
+        """
+        <style>
+        div[data-testid="stForm"] button,
+        button[kind="secondary"] {
+            background-color: #0F2942 !important;
+            color: #FFFFFF !important;
+            border: 1px solid #0E7C66 !important;
+            font-weight: 600 !important;
+        }
+        div[data-testid="stForm"] button p,
+        button[kind="secondary"] p {
+            color: #FFFFFF !important;
+        }
+        div[data-testid="stForm"] label p {
+            color: #0F2942 !important;
+            font-weight: 600 !important;
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
 
 
 def get_default_file(attr_name: str, fallback_names: tuple[str, ...]) -> Path:
