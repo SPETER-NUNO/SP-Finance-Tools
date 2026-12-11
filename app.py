@@ -19,19 +19,19 @@ st.set_page_config(
 )
 
 # ---------------- IMAGE & AUTHENTICATION CONFIG ----------------
-LOGO_FILENAME = "logo.png"  # <-- CHANGE THIS to your exact uploaded image filename
+LOGO_FILENAME = "logo.jpeg"  # <-- CHANGE THIS to your exact uploaded image filename
 
 CREDENTIALS = {
     "usernames": {
         "simon": {
             "email": "simonpirato@gmail.com",
             "name": "Simon Peter",
-            "password": "YourPassword123",  # <-- CHANGE THIS PASSWORD
+            "password": "simonpeter@jaza.ke",  # <-- CHANGE THIS PASSWORD
         },
         "boss": {
-            "email": "manager@ssp.com",
-            "name": "Finance Manager",
-            "password": "BossPassword123",  # <-- CHANGE THIS PASSWORD
+            "email": "andrew@jaza.ke",
+            "name": "Andrew Korir",
+            "password": "andrew@jaza.ke",  # <-- CHANGE THIS PASSWORD
         },
     }
 }
@@ -40,7 +40,7 @@ CREDENTIALS = {
 CONTACT_PHONE = "+254742279984"
 CONTACT_WHATSAPP = "254742279984"
 CONTACT_EMAIL = "simonpirato@gmail.com"
-CONTACT_LINKEDIN = "https://www.linkedin.com/in/simon pirato"
+CONTACT_LINKEDIN = "https://www.linkedin.com/in/simon-peter-519800324/"
 CONTACT_STREAMLIT = "https://share.streamlit.io/user/speter-nuno"
 
 APP_DIR = Path(__file__).resolve().parent
