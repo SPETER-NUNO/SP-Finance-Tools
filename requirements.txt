@@ -6,3 +6,5 @@ num2words
 xlsxwriter
 pdfplumber
 rapidfuzz
+streamlit-authenticator
+PyYAML
