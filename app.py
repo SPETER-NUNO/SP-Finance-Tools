@@ -1,8 +1,10 @@
+import base64
 import os
 import urllib.parse
 from datetime import date, datetime
 from pathlib import Path
 import streamlit as st
+import streamlit_authenticator as stauth
 import consolidate as C
 import branch_sales as BS
 import voucher_printer as VP
@@ -15,6 +17,24 @@ st.set_page_config(
     layout="wide",
     initial_sidebar_state="collapsed",
 )
+
+# ---------------- IMAGE & AUTHENTICATION CONFIG ----------------
+LOGO_FILENAME = "logo.png"  # <-- CHANGE THIS to your exact uploaded image filename
+
+CREDENTIALS = {
+    "usernames": {
+        "simon": {
+            "email": "simonpirato@gmail.com",
+            "name": "Simon Peter",
+            "password": "YourPassword123",  # <-- CHANGE THIS PASSWORD
+        },
+        "boss": {
+            "email": "manager@ssp.com",
+            "name": "Finance Manager",
+            "password": "BossPassword123",  # <-- CHANGE THIS PASSWORD
+        },
+    }
+}
 
 # ---------------- CONTACT DETAILS (UPDATE BEFORE DEPLOYING) ----------------
 CONTACT_PHONE = "+254742279984"
@@ -42,6 +62,29 @@ def read_disk_bytes(path_str: str) -> bytes:
         return f.read()
 
 
+@st.cache_data
+def get_logo_base64(filename: str) -> str | None:
+    img_path = APP_DIR / filename
+    if img_path.exists():
+        ext = img_path.suffix.lower().lstrip(".")
+        mime = "jpeg" if ext in ("jpg", "jpeg") else ext
+        b64 = base64.b64encode(img_path.read_bytes()).decode("utf-8")
+        return f"data:image/{mime};base64,{b64}"
+    return None
+
+
+@st.cache_resource
+def get_hashed_credentials(raw_creds: dict) -> dict:
+    hashed = {"usernames": {}}
+    for uname, info in raw_creds["usernames"].items():
+        hashed["usernames"][uname] = {
+            "email": info["email"],
+            "name": info["name"],
+            "password": stauth.Hasher.hash(info["password"]),
+        }
+    return hashed
+
+
 def load_css() -> None:
     css_path = APP_DIR / "style.css"
     if css_path.exists():
@@ -60,6 +103,46 @@ def get_default_file(attr_name: str, fallback_names: tuple[str, ...]) -> Path:
     return APP_DIR / fallback_names[0]
 
 
+load_css()
+logo_uri = get_logo_base64(LOGO_FILENAME)
+
+# =====================================================================
+# AUTHENTICATION GATE (MUST LOG IN BEFORE ACCESSING ANY TOOLS)
+# =====================================================================
+authenticator = stauth.Authenticate(
+    get_hashed_credentials(CREDENTIALS),
+    "ssp_finance_auth_cookie",
+    "ssp_finance_secret_key_2026",
+    cookie_expiry_days=7,
+)
+
+if not st.session_state.get("authentication_status"):
+    _, login_col, _ = st.columns([1.2, 1.4, 1.2])
+    with login_col:
+        if logo_uri:
+            st.markdown(
+                f'<div style="text-align:center; margin-bottom:10px;"><img src="{logo_uri}" '
+                'style="width:110px; height:110px; object-fit:cover; border-radius:50%; '
+                'border:3px solid #0E7C66; box-shadow:0 4px 10px rgba(0,0,0,0.12);"></div>',
+                unsafe_allow_html=True,
+            )
+        st.markdown(
+            '<h3 style="text-align:center; color:#0F2942; margin-bottom:4px;">SSP Finance Tools</h3>'
+            '<p style="text-align:center; color:#555; font-size:0.9rem; margin-bottom:16px;">'
+            'Authorized Finance Portal Login</p>',
+            unsafe_allow_html=True,
+        )
+        authenticator.login(location="main")
+
+        if st.session_state.get("authentication_status") is False:
+            st.error("Username or password is incorrect.")
+        elif st.session_state.get("authentication_status") is None:
+            st.info("Please enter your username and password to continue.")
+    st.stop()
+
+# =====================================================================
+# SESSION STATE INITIALIZATION (LOGGED-IN USERS ONLY)
+# =====================================================================
 if "active_tool" not in st.session_state:
     st.session_state.active_tool = None
 if "mpesa_result" not in st.session_state:
@@ -71,7 +154,22 @@ if "voucher_result" not in st.session_state:
 if "cheque_result" not in st.session_state:
     st.session_state.cheque_result = None
 
-load_css()
+# Top User Bar (Avatar, Name & Logout)
+user_bar_left, user_bar_mid, user_bar_right = st.columns([4.2, 1.3, 0.8], vertical_alignment="center")
+with user_bar_mid:
+    avatar_html = (
+        f'<img src="{logo_uri}" style="width:30px; height:30px; border-radius:50%; '
+        'object-fit:cover; vertical-align:middle; margin-right:8px; border:1.5px solid #0E7C66;">'
+        if logo_uri
+        else "👤 "
+    )
+    st.markdown(
+        f'<div style="text-align:right; font-size:0.9rem; color:#0F2942;">'
+        f'{avatar_html}<strong>{st.session_state.get("name")}</strong></div>',
+        unsafe_allow_html=True,
+    )
+with user_bar_right:
+    authenticator.logout("Logout", "main")
 
 HERO_CURVES_SVG = """
 <div style="display:flex; justify-content:flex-end; align-items:center;">
@@ -109,8 +207,13 @@ if st.session_state.active_tool is None:
 
     hero_left, hero_right = st.columns([1.25, 1], vertical_alignment="center")
     with hero_left:
+        brand_icon_html = (
+            f'<img src="{logo_uri}" style="width:54px; height:54px; border-radius:10px; object-fit:cover;">'
+            if logo_uri
+            else "🏦"
+        )
         st.markdown(
-            '<div class="ssp-brand-box"><div class="ssp-brand-icon">🏦</div><div>'
+            f'<div class="ssp-brand-box"><div class="ssp-brand-icon">{brand_icon_html}</div><div>'
             '<div class="ssp-brand-title">SSP FINANCE TOOLS</div>'
             '<div class="ssp-brand-tag">Accurate · Fast · Audit-Ready Financial Reporting</div>'
             "</div></div>",
