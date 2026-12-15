@@ -21,21 +21,6 @@ st.set_page_config(
 # ---------------- IMAGE & AUTHENTICATION CONFIG ----------------
 LOGO_FILENAME = "SSP.jpg"  # Matches your uploaded SSP JPEG file
 
-CREDENTIALS = {
-    "usernames": {
-        "SIMON PETER": {
-            "email": "simonpirato@gmail.com",
-            "name": "Simon Peter",
-            "password": "simonpeter@jaza.ke",  # <-- CHANGE THIS PASSWORD
-        },
-        "ANDREW KORIR": {
-            "email": "andrew@jaza.ke",
-            "name": "Andrew Korir",
-            "password": "andrew@jaza.ke",  # <-- CHANGE THIS PASSWORD
-        },
-    }
-}
-
 # ---------------- CONTACT DETAILS (UPDATE BEFORE DEPLOYING) ----------------
 CONTACT_PHONE = "+254742279984"
 CONTACT_WHATSAPP = "254742279984"
@@ -74,18 +59,6 @@ def get_logo_base64(filename: str) -> str | None:
     return None
 
 
-@st.cache_resource
-def get_hashed_credentials(raw_creds: dict) -> dict:
-    hashed = {"usernames": {}}
-    for uname, info in raw_creds["usernames"].items():
-        hashed["usernames"][uname] = {
-            "email": info["email"],
-            "name": info["name"],
-            "password": stauth.Hasher.hash(info["password"]),
-        }
-    return hashed
-
-
 def load_css() -> None:
     css_path = APP_DIR / "style.css"
     if css_path.exists():
@@ -115,28 +88,28 @@ def load_css() -> None:
     )
 
 
-def get_default_file(attr_name: str, fallback_names: tuple[str, ...]) -> Path:
-    val = getattr(BS, attr_name, None)
-    if val is not None:
-        return Path(val)
-    for folder in (APP_DIR, APP_DIR / "data"):
-        for name in fallback_names:
-            p = folder / name
-            if p.exists():
-                return p
-    return APP_DIR / fallback_names[0]
-
-
 load_css()
 logo_uri = get_logo_base64(LOGO_FILENAME)
+
+try:
+    AUTH_CREDENTIALS = dict(st.secrets["auth"]["credentials"])
+    AUTH_COOKIE_KEY = str(st.secrets["auth"]["cookie_key"])
+    if not AUTH_CREDENTIALS.get("usernames") or not AUTH_COOKIE_KEY:
+        raise KeyError("Missing usernames or cookie key")
+except Exception:
+    st.error(
+        "Authentication is not configured. Add the [auth] settings described in "
+        "SECRETS_SETUP.md to Streamlit secrets before using this app."
+    )
+    st.stop()
 
 # =====================================================================
 # AUTHENTICATION GATE (MUST LOG IN BEFORE ACCESSING ANY TOOLS)
 # =====================================================================
 authenticator = stauth.Authenticate(
-    get_hashed_credentials(CREDENTIALS),
+    AUTH_CREDENTIALS,
     "ssp_finance_auth_cookie",
-    "ssp_finance_secret_key_2026",
+    AUTH_COOKIE_KEY,
     cookie_expiry_days=7,
 )
 
@@ -379,7 +352,7 @@ else:
             id_cell = c1.text_input("Short-code cell", C.ID_CELL, key="mpesa_id_cell").strip().upper()
             value_label = c2.text_input("Summary value label", C.VALUE_LABEL, key="mpesa_val_label").strip()
             value_cell = c3.text_input("Fallback value cell", C.VALUE_CELL, key="mpesa_val_cell").strip().upper()
-            csv_up = st.file_uploader("branches.csv (optional)", type="csv", key="mpesa_csv_up")
+            csv_up = st.file_uploader("Upload private branch mapping (branches.csv)", type="csv", key="mpesa_csv_up")
 
         mpesa_upload = st.file_uploader(
             "Upload M-Pesa .zip (or single .xlsx / .xlsm / .xls / .csv)",
@@ -393,12 +366,12 @@ else:
                 "Consolidate M-Pesa",
                 type="primary",
                 key="btn_consolidate_mpesa",
-                disabled=mpesa_upload is None,
+                disabled=mpesa_upload is None or csv_up is None,
                 use_container_width=True,
             )
 
-        if run_mpesa and mpesa_upload:
-            csv_bytes = csv_up.getvalue() if csv_up else read_disk_bytes(C.DEFAULT_CSV)
+        if run_mpesa and mpesa_upload and csv_up:
+            csv_bytes = csv_up.getvalue()
             branches = cached_branches(csv_bytes)
             with st.spinner("Consolidating M-Pesa statements..."):
                 xlsx, new_csv, rep = C.consolidate(
@@ -456,8 +429,8 @@ else:
         with st.expander("Report Builder Settings (Optional)", expanded=False):
             include_tpl = st.checkbox("Keep template sheet in downloaded report", value=False, key="sales_include_tpl")
             s1, s2 = st.columns(2)
-            store_up = s1.file_uploader("Override Store List (.xlsx)", type=["xlsx"], key="sales_store_override")
-            tpl_up = s2.file_uploader("Override Report Template (.xlsx)", type=["xlsx"], key="sales_tpl_override")
+            store_up = s1.file_uploader("Upload private Store List (.xlsx)", type=["xlsx"], key="sales_store_override")
+            tpl_up = s2.file_uploader("Upload Branch Sales Template (.xlsx)", type=["xlsx"], key="sales_tpl_override")
 
         sales_upload = st.file_uploader(
             "Upload Raw Detailed Report (.zip or .xlsx)",
@@ -471,16 +444,14 @@ else:
                 "Generate Branch Sales Report",
                 type="primary",
                 key="btn_generate_sales",
-                disabled=sales_upload is None,
+                disabled=sales_upload is None or store_up is None or tpl_up is None,
                 use_container_width=True,
             )
 
-        if run_sales and sales_upload:
+        if run_sales and sales_upload and store_up and tpl_up:
             try:
-                default_store = get_default_file("DEFAULT_STORE_LIST", ("Store List (3).xlsx", "Store List.xlsx"))
-                default_tpl = get_default_file("DEFAULT_TEMPLATE", ("DECEMBER 2026 BRANCH SALES.xlsx", "BRANCH SALES.xlsx"))
-                store_bytes = store_up.getvalue() if store_up else read_disk_bytes(str(default_store))
-                tpl_bytes = tpl_up.getvalue() if tpl_up else read_disk_bytes(str(default_tpl))
+                store_bytes = store_up.getvalue()
+                tpl_bytes = tpl_up.getvalue()
                 store_map = cached_store_map(store_bytes)
 
                 with st.spinner("Generating branch sales report..."):
