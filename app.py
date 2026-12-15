@@ -1,6 +1,7 @@
 import base64
 import os
 import urllib.parse
+from collections.abc import Mapping
 from datetime import date, datetime
 from pathlib import Path
 import streamlit as st
@@ -91,8 +92,21 @@ def load_css() -> None:
 load_css()
 logo_uri = get_logo_base64(LOGO_FILENAME)
 
+def make_mutable(value):
+    """Copy Streamlit's read-only secrets containers into plain mutable values.
+
+    streamlit-authenticator normalizes and updates the credentials mapping while
+    initializing, so a shallow dict() around st.secrets is not sufficient.
+    """
+    if isinstance(value, Mapping):
+        return {str(key): make_mutable(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [make_mutable(item) for item in value]
+    return value
+
+
 try:
-    AUTH_CREDENTIALS = dict(st.secrets["auth"]["credentials"])
+    AUTH_CREDENTIALS = make_mutable(st.secrets["auth"]["credentials"])
     AUTH_COOKIE_KEY = str(st.secrets["auth"]["cookie_key"])
     if not AUTH_CREDENTIALS.get("usernames") or not AUTH_COOKIE_KEY:
         raise KeyError("Missing usernames or cookie key")
