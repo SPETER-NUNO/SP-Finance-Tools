@@ -20,11 +20,53 @@ def extract_vendor_code(text):
     return match.group(1) if match else None
 
 
+def extract_pdf_vendor_sections(uploaded_file):
+    """Extract page tables into vendor sections using account headers in the PDF.
+
+    Headers that appear after transaction rows are treated as the next section's
+    header, so a statement ending and another beginning on the same page do not
+    merge under the wrong vendor code. Source rows are retained for review.
+    """
+    sections = {}
+    active_code = extract_vendor_code(getattr(uploaded_file, "name", ""))
+    with pdfplumber.open(uploaded_file) as pdf:
+        for page in pdf.pages:
+            tables = page.extract_tables()
+            if not tables:
+                tables = page.extract_tables(
+                    table_settings={"vertical_strategy": "text", "horizontal_strategy": "text"}
+                )
+            if not tables:
+                continue
+            for table in tables:
+                pending_header_rows = []
+                for row in table:
+                    row_text = " ".join(str(cell) for cell in row if cell is not None)
+                    if "VENDOR STATEMENT" in row_text.upper():
+                        pending_header_rows = [row]
+                        continue
+                    account = re.search(r"ACCOUNT\s*NUMBER\s*:?\s*(V\d{4})", row_text, re.I)
+                    if account:
+                        active_code = account.group(1).upper()
+                        sections.setdefault(active_code, []).extend(pending_header_rows)
+                        pending_header_rows = []
+                        sections.setdefault(active_code, []).append(row)
+                        continue
+                    if pending_header_rows:
+                        pending_header_rows.append(row)
+                        continue
+                    code = active_code or "VENDOR"
+                    sections.setdefault(code, []).append(row)
+                if pending_header_rows:
+                    sections.setdefault(active_code or "VENDOR", []).extend(pending_header_rows)
+    return sections
+
+
 def parse_vendor_workbook(uploaded_file, vendor_map):
     name = uploaded_file.name.lower()
     results = {}
 
-    if name.endswith((".xlsx", ".xls")):
+    if name.endswith((".xlsx", ".xls", ".xlsm", ".ods")):
         xls = pd.ExcelFile(uploaded_file)
         code_sheets = [s for s in xls.sheet_names if extract_vendor_code(s) is not None]
 
@@ -66,27 +108,14 @@ def parse_vendor_workbook(uploaded_file, vendor_map):
         return results
 
     elif name.endswith(".pdf"):
-        v_code = extract_vendor_code(uploaded_file.name) or "VENDOR"
-        raw_rows = []
-        with pdfplumber.open(uploaded_file) as pdf:
-            for page in pdf.pages:
-                tables = page.extract_tables()
-                if tables:
-                    for table in tables:
-                        raw_rows.extend(table)
-                else:
-                    words_table = page.extract_tables(
-                        table_settings={"vertical_strategy": "text", "horizontal_strategy": "text"}
-                    )
-                    for table in words_table:
-                        raw_rows.extend(table)
-        parsed_df = clean_and_structure_table(raw_rows, is_bc=False)
-        if not parsed_df.empty:
-            results[v_code] = {
-                "name": vendor_map.get(v_code, "Unknown Vendor"),
-                "df": parsed_df,
-                "source": f"File: {uploaded_file.name}",
-            }
+        for v_code, raw_rows in extract_pdf_vendor_sections(uploaded_file).items():
+            parsed_df = clean_and_structure_table(raw_rows, is_bc=False)
+            if not parsed_df.empty:
+                results[v_code] = {
+                    "name": vendor_map.get(v_code, "Unknown Vendor"),
+                    "df": parsed_df,
+                    "source": f"PDF section: {v_code}",
+                }
         return results
 
     return results
@@ -94,29 +123,32 @@ def parse_vendor_workbook(uploaded_file, vendor_map):
 
 def parse_bc_ledger_file(uploaded_file):
     name = uploaded_file.name.lower()
-    raw_rows = []
+    frames = []
 
     if name.endswith(".csv"):
         raw_rows = pd.read_csv(uploaded_file, header=None).values.tolist()
-    elif name.endswith((".xlsx", ".xls")):
+        parsed = clean_and_structure_table(raw_rows, is_bc=True)
+        if not parsed.empty:
+            parsed["Vendor_Code"] = extract_vendor_code(uploaded_file.name) or ""
+            frames.append(parsed)
+    elif name.endswith((".xlsx", ".xls", ".xlsm", ".ods")):
         xls = pd.ExcelFile(uploaded_file)
-        best_sheet = max(xls.sheet_names, key=lambda s: len(xls.parse(s, header=None)))
-        raw_rows = xls.parse(best_sheet, header=None).values.tolist()
+        code_sheets = [s for s in xls.sheet_names if extract_vendor_code(s)]
+        sheets = code_sheets or [max(xls.sheet_names, key=lambda s: len(xls.parse(s, header=None)))]
+        for sheet in sheets:
+            raw_rows = xls.parse(sheet, header=None).values.tolist()
+            parsed = clean_and_structure_table(raw_rows, is_bc=True)
+            if not parsed.empty:
+                parsed["Vendor_Code"] = extract_vendor_code(sheet) or ""
+                frames.append(parsed)
     elif name.endswith(".pdf"):
-        with pdfplumber.open(uploaded_file) as pdf:
-            for page in pdf.pages:
-                tables = page.extract_tables()
-                if tables:
-                    for table in tables:
-                        raw_rows.extend(table)
-                else:
-                    words_table = page.extract_tables(
-                        table_settings={"vertical_strategy": "text", "horizontal_strategy": "text"}
-                    )
-                    for table in words_table:
-                        raw_rows.extend(table)
+        for v_code, raw_rows in extract_pdf_vendor_sections(uploaded_file).items():
+            parsed = clean_and_structure_table(raw_rows, is_bc=True)
+            if not parsed.empty:
+                parsed["Vendor_Code"] = v_code if v_code != "VENDOR" else ""
+                frames.append(parsed)
 
-    return clean_and_structure_table(raw_rows, is_bc=True)
+    return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
 
 
 def clean_num(series):
@@ -594,11 +626,11 @@ def render_reconciler_ui():
     col1, col2 = st.columns(2)
     with col1:
         vendor_file = st.file_uploader(
-            "1. Upload Supplier Statement(s) (Single File or Multi-Sheet Excel)", type=["xlsx", "xls", "csv", "pdf"]
+            "1. Upload Supplier Statement(s) (Single File or Multi-Sheet Excel)", type=["xlsx", "xls", "xlsm", "ods", "csv", "pdf"]
         )
     with col2:
         bc_file = st.file_uploader(
-            "2. Upload MD365 BC Vendor Ledger (Single or Filtered Multi-Vendor Export)", type=["xlsx", "xls", "csv", "pdf"]
+            "2. Upload MD365 BC Vendor Ledger (Single or Filtered Multi-Vendor Export)", type=["xlsx", "xls", "xlsm", "ods", "csv", "pdf"]
         )
 
     mode = st.radio("Reconciliation Mode", ["Any-Time Reconciler", "Full Year (FY)"], horizontal=True)
@@ -618,17 +650,27 @@ def render_reconciler_ui():
     if vendor_file and bc_file:
         vendor_dict = parse_vendor_workbook(vendor_file, vendor_map)
         if not vendor_dict:
-            st.error("Could not detect any valid transaction tables or vendor sheet tabs in the Supplier Statement file.")
+            if vendor_file.name.lower().endswith(".pdf"):
+                st.error("No transaction table could be read from this PDF. If it is scanned, OCR is required; if it has selectable text, this layout may need a parser adjustment. Try an Excel/CSV export if available.")
+            else:
+                st.error("Could not detect a valid transaction table or vendor-code worksheet. Check that the file includes document/date and debit/credit or amount columns.")
             return
 
         detected_list = [f"`{k}` ({v['name']})" for k, v in vendor_dict.items()]
         st.info(f"**Detected {len(vendor_dict)} Supplier Statement(s):** " + ", ".join(detected_list))
+        with st.expander("Review detected statement transactions before matching"):
+            for code, info in vendor_dict.items():
+                st.markdown(f"**{code} — {info['name']}** · {info['source']} · {len(info['df'])} parsed rows")
+                st.dataframe(info["df"].head(12), use_container_width=True, hide_index=True)
 
         if st.button("Run Audit Reconciliation", type="primary"):
             with st.spinner("Parsing statements and matching MD365 BC ledger entries..."):
                 bc_full_df = parse_bc_ledger_file(bc_file)
                 if bc_full_df.empty:
-                    st.error("Could not detect transaction rows in the MD365 BC Vendor Ledger file.")
+                    if bc_file.name.lower().endswith(".pdf"):
+                        st.error("No transaction table could be read from this ledger PDF. Scanned PDFs need OCR; an Excel/CSV export is preferred when available.")
+                    else:
+                        st.error("Could not detect transaction rows. Check that the ledger export includes date, document/reference, and debit/credit or amount columns.")
                     return
 
                 has_bc_vendor_col = "Vendor_Code" in bc_full_df.columns and (bc_full_df["Vendor_Code"] != "").any()
