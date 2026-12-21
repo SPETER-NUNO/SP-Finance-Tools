@@ -117,27 +117,63 @@ def parse_invoice_local(uploads, items: dict, default_vat: float = 16.0) -> dict
                 continue
             df = pd.DataFrame(rows_parsed)
         elif ext == ".pdf":
-            pdf_rows = []
+            pdf_lines = []
+            row_re = re.compile(
+                r"^(\d{1,3})\s+([\d,]+(?:\.\d+)?)\s+(.+?)\s+(CTN|PCS|PKT|PKTS|BOX|BAG|KG|G|L|ML|SET|UNIT|U/M)\s+([\d,]+(?:\.\d+)?)\s+([\d,]+(?:\.\d+)?)\s+([\d,]+(?:\.\d+)?)$",
+                re.I,
+            )
+            skip_re = re.compile(
+                r"^(?:NB-|EQUITY|CO-OPERATIVE|BANK OF BARODA|ABSA|DTB|MPESA|S\.O\. No|Sr\.No|Vehicle No|Drivers Name|Turnboys Name|Customers Signature|Page \d+)",
+                re.I,
+            )
+            current_item = None
             with pdfplumber.open(io.BytesIO(raw)) as pdf:
                 for page in pdf.pages:
-                    for tbl in page.extract_tables() or []:
-                        for r in tbl:
-                            if r and any(cell and str(cell).strip() for cell in r):
-                                pdf_rows.append([str(c or "").strip() for c in r])
-                    if not pdf_rows:
-                        for ln_txt in (page.extract_text() or "").splitlines():
-                            m_inv = re.search(r"(?:invoice|inv)\s*(?:no\.?|#|number)?\s*[:#]?\s*([A-Za-z0-9\-_/]+)", ln_txt, re.I)
-                            if m_inv and not invoice_no:
-                                invoice_no = m_inv.group(1)
-                            m_tot = re.search(r"(?:total|grand total|amount due)\s*[:\s]*([\d,]+\.\d{2})", ln_txt, re.I)
-                            if m_tot:
-                                footer_total = max(footer_total, num(m_tot.group(1)))
-            if not pdf_rows:
-                raise ValueError(
-                    f"Could not extract tables/text from {name} without an API key. "
-                    "Upload the invoice as CSV/XLSX, or switch to 'AI extraction (Anthropic API)'."
-                )
-            df = pd.DataFrame(pdf_rows[1:], columns=pdf_rows[0] if len(pdf_rows) > 1 else None)
+                    text = page.extract_text() or ""
+                    for ln_txt in text.splitlines():
+                        s_ln = ln_txt.strip()
+                        if not s_ln:
+                            continue
+                        m_inv = re.search(r"(?:invoice|inv)\s*(?:no\.?|#|number)?\s*[:#]?\s*([A-Za-z0-9\-_/]+)", s_ln, re.I)
+                        if m_inv and not invoice_no:
+                            invoice_no = m_inv.group(1)
+                        m_sup = re.search(r"(SUNVEAT\s+FOODS\s+LTD)", s_ln, re.I)
+                        if m_sup and not supplier:
+                            supplier = m_sup.group(1).title()
+                        m_tot = re.search(r"(?:grand total|invoice total|total\s+incl|amount due)\s*[:\s]*([\d,]+(?:\.\d{2})?)", s_ln, re.I)
+                        if m_tot:
+                            footer_total = max(footer_total, num(m_tot.group(1)))
+                        if skip_re.match(s_ln):
+                            continue
+                        m = row_re.match(s_ln)
+                        if m:
+                            sr, qty_s, desc_s, uom_s, rate_s, disc_s, amt_s = m.groups()
+                            current_item = {
+                                "line_no": sr,
+                                "description": desc_s.strip(),
+                                "qty": num(qty_s),
+                                "uom": uom_s.upper(),
+                                "pcs_per_unit": 1.0,
+                                "line_amount": num(amt_s),
+                                "vat_rate": default_vat,
+                                "item_no": "",
+                                "confident": False,
+                            }
+                            pdf_lines.append(current_item)
+                        elif current_item is not None and len(s_ln) <= 45 and not re.search(r"\d{5,}", s_ln):
+                            current_item["description"] = f"{current_item['description']} {s_ln}".strip()
+            if pdf_lines:
+                for it in pdf_lines:
+                    guessed = _guess_item_no(it["description"])
+                    if guessed:
+                        it["item_no"] = guessed
+                        it["confident"] = True
+                    lines.append(it)
+                continue
+            raise ValueError(
+                f"Could not extract item lines from {name} without an API key. "
+                "Upload the invoice as CSV/XLSX, or switch to \'AI extraction (Anthropic API)\'."
+            )
         else:
             raise ValueError(f"Local parser does not support {ext} for {name}.")
 
