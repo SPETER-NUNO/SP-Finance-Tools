@@ -10,3 +10,5 @@ streamlit-authenticator
 PyYAML
 xlrd>=2.0.1
 odfpy>=1.4.1
+anthropic>=2.23
+python-docx
