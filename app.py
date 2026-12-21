@@ -11,6 +11,7 @@ import branch_sales as BS
 import voucher_printer as VP
 import cheque_printer as CP
 import reconciler as RC
+import invoice_checker as IC
 
 st.set_page_config(
     page_title="SSP Finance Tools",
@@ -238,7 +239,7 @@ if st.session_state.active_tool is None:
         st.markdown(
             '<div class="ssp-benefits-card"><div class="ssp-benefits-title">Why Use SSP Finance Tools?</div>'
             '<ul class="ssp-benefit-list">'
-            "<li><strong>Efficiency:</strong> Consolidates multi-branch statements, supplier ledgers, daily POS exports, vouchers, and cheques in seconds.</li>"
+            "<li><strong>Efficiency:</strong> Consolidates multi-branch statements, supplier ledgers, supplier invoices, daily POS exports, vouchers, and cheques in seconds.</li>"
             "<li><strong>Time Saving:</strong> Eliminates manual copy-pasting, sheet renaming, voucher typing, and handwritten cheques.</li>"
             "<li><strong>Data Accuracy:</strong> Deduplicates repeated store entries and flags omitted supplier transactions automatically.</li>"
             "<li><strong>Audit Clarity:</strong> Produces consistent summary sheets, totals, and print-ready documents every run.</li>"
@@ -248,59 +249,26 @@ if st.session_state.active_tool is None:
 
     with right_col:
         st.markdown("#### Select a Tool")
-        h_col1, h_col2, h_col3, h_col4, h_col5 = st.columns(5, vertical_alignment="center")
-        with h_col1:
-            st.markdown(
-                '<div class="ssp-tool-header"><span class="ssp-tool-circle">📒</span>'
-                '<span class="ssp-tool-label">M-Pesa Statement Consolidator</span></div>',
-                unsafe_allow_html=True,
-            )
-        with h_col2:
-            st.markdown(
-                '<div class="ssp-tool-header"><span class="ssp-tool-circle">📊</span>'
-                '<span class="ssp-tool-label">Branch Sales Report Builder</span></div>',
-                unsafe_allow_html=True,
-            )
-        with h_col3:
-            st.markdown(
-                '<div class="ssp-tool-header"><span class="ssp-tool-circle">🧾</span>'
-                '<span class="ssp-tool-label">Payment Voucher Printer</span></div>',
-                unsafe_allow_html=True,
-            )
-        with h_col4:
-            st.markdown(
-                '<div class="ssp-tool-header"><span class="ssp-tool-circle">✍️</span>'
-                '<span class="ssp-tool-label">Cheque Printer</span></div>',
-                unsafe_allow_html=True,
-            )
-        with h_col5:
-            st.markdown(
-                '<div class="ssp-tool-header"><span class="ssp-tool-circle">⚖️</span>'
-                '<span class="ssp-tool-label">Supplier Statement Reconciler</span></div>',
-                unsafe_allow_html=True,
-            )
-
-        b_col1, b_col2, b_col3, b_col4, b_col5 = st.columns(5)
-        with b_col1:
-            if st.button("Open M-Pesa Consolidator", key="select_tool_mpesa", type="primary", use_container_width=True):
-                st.session_state.active_tool = "mpesa"
-                st.rerun()
-        with b_col2:
-            if st.button("Open Branch Sales Builder", key="select_tool_sales", type="primary", use_container_width=True):
-                st.session_state.active_tool = "sales"
-                st.rerun()
-        with b_col3:
-            if st.button("Open Voucher Printer", key="select_tool_vouchers", type="primary", use_container_width=True):
-                st.session_state.active_tool = "vouchers"
-                st.rerun()
-        with b_col4:
-            if st.button("Open Cheque Printer", key="select_tool_cheques", type="primary", use_container_width=True):
-                st.session_state.active_tool = "cheques"
-                st.rerun()
-        with b_col5:
-            if st.button("Open Supplier Reconciler", key="select_tool_reconciler", type="primary", use_container_width=True):
-                st.session_state.active_tool = "reconciler"
-                st.rerun()
+        tools = [
+            ("📒", "M-Pesa Statement Consolidator", "mpesa"),
+            ("📊", "Branch Sales Report Builder", "sales"),
+            ("🧾", "Payment Voucher Printer", "vouchers"),
+            ("✍️", "Cheque Printer", "cheques"),
+            ("⚖️", "Supplier Statement Reconciler", "reconciler"),
+            ("🔍", "Supplier Invoice Checker", "invoice_checker"),
+        ]
+        # Three per row so that names do not overlap.
+        for row_start in range(0, len(tools), 3):
+            for col, (icon, label, tool_id) in zip(st.columns(3), tools[row_start:row_start + 3]):
+                with col:
+                    st.markdown(
+                        f'<div class="ssp-tool-header"><span class="ssp-tool-circle">{icon}</span>'
+                        f'<span class="ssp-tool-label">{label}</span></div>',
+                        unsafe_allow_html=True,
+                    )
+                    if st.button("Open", key=f"select_tool_{tool_id}", type="primary", use_container_width=True):
+                        st.session_state.active_tool = tool_id
+                        st.rerun()
 
     st.divider()
     st.markdown("**Contact & Profiles**")
@@ -618,3 +586,11 @@ else:
             unsafe_allow_html=True,
         )
         RC.render_reconciler_ui()
+
+    elif st.session_state.active_tool == "invoice_checker":
+        st.markdown(
+            '<div class="ssp-tool-banner"><div class="ssp-tool-banner-title">🔍 Supplier Invoice Checker</div>'
+            '<div class="ssp-tool-banner-sub">Compare supplier invoices with MD365 BC purchase receipts and raise credit note requests.</div></div>',
+            unsafe_allow_html=True,
+        )
+        IC.render_invoice_checker_ui()
