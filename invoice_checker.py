@@ -1,8 +1,16 @@
 """Supplier Invoice Checker: any supplier invoice vs MD365 BC posted purchase receipts.
 
+Supports zero-API-key reconciliation (CSV, XLSX/XLSM, TXT, text-based PDF tables,
+and editable st.data_editor grid) as well as optional Anthropic API extraction.
 Claims overpricing and short supply only. Lines cheaper than the PO are never netted off.
 """
-import base64, csv, hashlib, io, json, re, tempfile
+import base64
+import csv
+import hashlib
+import io
+import json
+import re
+import tempfile
 from datetime import date
 from pathlib import Path
 
@@ -12,14 +20,14 @@ from docx.enum.section import WD_ORIENT
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Font, PatternFill
 
-MODEL = "claude-sonnet-5-5"
+MODEL = "claude-sonnet-4-5"
 TOLERANCE = 0.01  # per piece; ignores floating-point and rounding noise
 NUM = r"-?[\d,]+(?:\.\d+)?"
 PPR_LINE = re.compile(rf"^(\S+)\s+(.*?)\s*({NUM})\s+([A-Z]+)\s+({NUM})\s+({NUM})\s+({NUM})\s+({NUM})$")
 
 
 def num(s):
-    return float(s.replace(",", ""))
+    return float(str(s).replace(",", "").strip())
 
 
 def read_pprs(paths):
@@ -32,7 +40,6 @@ def read_pprs(paths):
         po = re.search(r"Order No\.\s+(PO\S+)", text)
         rec_no = rec.group(1) if rec else Path(path).name
         if rec_no in [r[0] for r in receipts]:
-            print(f"Skipping duplicate receipt {rec_no}")
             continue
         receipts.append((rec_no, po.group(1) if po else ""))
         found = 0
@@ -50,6 +57,158 @@ def read_pprs(paths):
         if not found:
             raise ValueError(f"STOP: no item lines found in {path}. Is it a BC Purchase Receipt PDF?")
     return items, receipts
+
+
+def _normalize_col(name: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", str(name or "").strip().lower()).strip("_")
+
+
+def parse_invoice_local(uploads, items: dict, default_vat: float = 16.0) -> dict:
+    """Parse CSV, XLSX/XLSM, TXT, DOCX, or text-based PDF invoice lines without an API key."""
+    import pandas as pd
+
+    lines = []
+    supplier = ""
+    invoice_no = ""
+    invoice_date = ""
+    lpo_no = ""
+    footer_total = 0.0
+    line_counter = 1
+
+    # Build quick lookup by normalized description for auto-matching against BC items
+    desc_lookup = []
+    for code, info in items.items():
+        norm_desc = " ".join(str(info.get("desc", "")).upper().split())
+        desc_lookup.append((code, norm_desc))
+
+    def _guess_item_no(desc_text: str) -> str:
+        up = " ".join(str(desc_text or "").upper().split())
+        if not up:
+            return ""
+        for code, norm_desc in desc_lookup:
+            if up == norm_desc or up in norm_desc or norm_desc in up:
+                return code
+        return ""
+
+    for up in uploads:
+        name = Path(up.name).name
+        ext = Path(name).suffix.lower()
+        raw = up.getvalue()
+        if not invoice_no:
+            invoice_no = Path(name).stem
+
+        if ext == ".csv":
+            df = pd.read_csv(io.BytesIO(raw))
+        elif ext in (".xlsx", ".xlsm"):
+            df = pd.read_excel(io.BytesIO(raw))
+        elif ext in (".txt", ".docx"):
+            if ext == ".docx":
+                doc = Document(io.BytesIO(raw))
+                text = "\n".join([p.text for p in doc.paragraphs] +
+                                 [" | ".join(c.text for c in r.cells) for t in doc.tables for r in t.rows])
+            else:
+                text = raw.decode("utf-8", errors="replace")
+            rows_parsed = []
+            for ln_txt in text.splitlines():
+                parts = [p.strip() for p in re.split(r"\t|,|\s{2,}|\|", ln_txt.strip()) if p.strip()]
+                if len(parts) >= 3:
+                    rows_parsed.append(parts)
+            if not rows_parsed:
+                continue
+            df = pd.DataFrame(rows_parsed)
+        elif ext == ".pdf":
+            pdf_rows = []
+            with pdfplumber.open(io.BytesIO(raw)) as pdf:
+                for page in pdf.pages:
+                    for tbl in page.extract_tables() or []:
+                        for r in tbl:
+                            if r and any(cell and str(cell).strip() for cell in r):
+                                pdf_rows.append([str(c or "").strip() for c in r])
+                    if not pdf_rows:
+                        for ln_txt in (page.extract_text() or "").splitlines():
+                            m_inv = re.search(r"(?:invoice|inv)\s*(?:no\.?|#|number)?\s*[:#]?\s*([A-Za-z0-9\-_/]+)", ln_txt, re.I)
+                            if m_inv and not invoice_no:
+                                invoice_no = m_inv.group(1)
+                            m_tot = re.search(r"(?:total|grand total|amount due)\s*[:\s]*([\d,]+\.\d{2})", ln_txt, re.I)
+                            if m_tot:
+                                footer_total = max(footer_total, num(m_tot.group(1)))
+            if not pdf_rows:
+                raise ValueError(
+                    f"Could not extract tables/text from {name} without an API key. "
+                    "Upload the invoice as CSV/XLSX, or switch to 'AI extraction (Anthropic API)'."
+                )
+            df = pd.DataFrame(pdf_rows[1:], columns=pdf_rows[0] if len(pdf_rows) > 1 else None)
+        else:
+            raise ValueError(f"Local parser does not support {ext} for {name}.")
+
+        col_map = {_normalize_col(c): c for c in df.columns}
+
+        def _pick(*candidates):
+            for cand in candidates:
+                if cand in col_map:
+                    return col_map[cand]
+            return None
+
+        c_line = _pick("line_no", "line", "inv_line", "item_no_line", "sr", "no")
+        c_desc = _pick("description", "desc", "item_description", "item", "product", "particulars")
+        c_qty = _pick("qty", "quantity", "billed_qty", "pcs_billed")
+        c_uom = _pick("uom", "unit", "pack", "measure")
+        c_pcs = _pick("pcs_per_unit", "pack_size", "pcs_per_ctn", "conversion")
+        c_amt = _pick("line_amount", "amount", "line_total", "total", "net_amount", "value")
+        c_vat = _pick("vat_rate", "vat", "vat_pct", "tax_rate")
+        c_code = _pick("item_no", "bc_item", "item_code", "sku", "code")
+
+        for _, row in df.iterrows():
+            desc_val = str(row[c_desc]).strip() if c_desc else " ".join(str(v) for v in row.values if v is not None).strip()
+            if not desc_val or desc_val.lower() in ("nan", "total", "subtotal", "grand total"):
+                continue
+            try:
+                qty_val = float(str(row[c_qty]).replace(",", "")) if c_qty and pd.notna(row[c_qty]) else 1.0
+            except Exception:
+                qty_val = 1.0
+            try:
+                amt_val = float(str(row[c_amt]).replace(",", "")) if c_amt and pd.notna(row[c_amt]) else 0.0
+            except Exception:
+                amt_val = 0.0
+            try:
+                pcs_val = float(str(row[c_pcs]).replace(",", "")) if c_pcs and pd.notna(row[c_pcs]) else 1.0
+            except Exception:
+                pcs_val = 1.0
+            try:
+                vat_val = float(str(row[c_vat]).replace("%", "")) if c_vat and pd.notna(row[c_vat]) else default_vat
+            except Exception:
+                vat_val = default_vat
+
+            uom_val = str(row[c_uom]).strip() if c_uom and pd.notna(row[c_uom]) else "UNIT"
+            code_val = str(row[c_code]).strip() if c_code and pd.notna(row[c_code]) else ""
+            if code_val not in items:
+                code_val = _guess_item_no(desc_val)
+
+            line_no_val = str(row[c_line]).strip() if c_line and pd.notna(row[c_line]) else str(line_counter)
+            line_counter += 1
+
+            lines.append({
+                "line_no": line_no_val,
+                "description": desc_val,
+                "qty": qty_val,
+                "uom": uom_val,
+                "pcs_per_unit": max(pcs_val, 0.0),
+                "line_amount": amt_val,
+                "vat_rate": vat_val,
+                "item_no": code_val,
+                "confident": bool(code_val),
+            })
+
+    computed_total = sum(ln["line_amount"] * (1 + ln["vat_rate"] / 100.0) for ln in lines)
+    return {
+        "supplier": supplier,
+        "invoice_no": invoice_no,
+        "invoice_date": invoice_date,
+        "lpo_no": lpo_no,
+        "amounts_include_vat": False,
+        "invoice_total_incl_vat": footer_total or computed_total,
+        "lines": lines,
+    }
 
 
 def file_block(path):
@@ -147,7 +306,7 @@ def reconcile(inv, items):
         code = ln["item_no"] if ln["item_no"] in items else ""
         g = groups.setdefault(code or f"?{ln['line_no']}", {
             "code": code, "lines": [], "desc": ln["description"], "billed": 0, "amount": 0})
-        g["lines"].append(ln["line_no"])
+        g["lines"].append(str(ln["line_no"]))
         g["billed"] += ln["qty"] * ln["pcs_per_unit"]
         g["amount"] += amount
         if not ln["confident"]:
@@ -296,20 +455,34 @@ def render_invoice_checker_ui():
     import pandas as pd
     import streamlit as st
 
+    mode = st.radio(
+        "Extraction mode",
+        ["No API key (CSV/Excel/PDF table or manual grid)", "AI extraction (Anthropic API)"],
+        horizontal=True,
+        key="inv_mode",
+    )
+
     invoices = st.file_uploader(
-        "1. Supplier invoice (PDF, photo, Excel, CSV or Word)", accept_multiple_files=True,
-        type=["pdf", "jpg", "jpeg", "png", "webp", "xlsx", "xlsm", "csv", "txt", "docx"], key="inv_files")
-    pprs = st.file_uploader("2. BC Posted Purchase Receipt PDF(s) for this invoice", type=["pdf"],
-                            accept_multiple_files=True, key="inv_pprs")
+        "1. Supplier invoice (CSV, Excel, PDF, photo, TXT or Word)",
+        accept_multiple_files=True,
+        type=["pdf", "jpg", "jpeg", "png", "webp", "xlsx", "xlsm", "csv", "txt", "docx"],
+        key="inv_files",
+    )
+    pprs = st.file_uploader(
+        "2. BC Posted Purchase Receipt PDF(s) for this invoice",
+        type=["pdf"],
+        accept_multiple_files=True,
+        key="inv_pprs",
+    )
     map_up = st.file_uploader("3. Saved item mapping (mapping.csv), optional", type=["csv"], key="inv_map")
 
-    if not invoices or not pprs:
-        st.info("Upload the invoice and at least one purchase receipt.")
+    if not pprs:
+        st.info("Upload at least one BC Posted Purchase Receipt PDF.")
         return
 
-    # A new set of files discards the previous result, so results are never mixed up.
     digest = hashlib.sha256()
-    for up in [*invoices, *pprs, *([map_up] if map_up else [])]:
+    digest.update(mode.encode())
+    for up in [*(invoices or []), *pprs, *([map_up] if map_up else [])]:
         digest.update(up.name.encode() + up.getvalue())
     sig = digest.hexdigest()
     saved = read_mapping(map_up.getvalue() if map_up else None)
@@ -318,15 +491,66 @@ def render_invoice_checker_ui():
         with tempfile.TemporaryDirectory() as tmp:
             items, receipts = read_pprs(save_uploads(pprs, tmp))
 
-        if st.button("Read invoice and compare", type="primary", key="inv_run"):
-            try:
-                api_key = st.secrets["ANTHROPIC_API_KEY"]
-            except KeyError:
-                st.error("Add ANTHROPIC_API_KEY to the app's Streamlit secrets, above the [auth] section.")
-                return
-            with st.spinner("Reading the invoice... this can take a few minutes."):
-                with tempfile.TemporaryDirectory() as tmp:
-                    inv = extract_invoice(save_uploads(invoices, tmp), items, api_key)
+        col_btn1, col_btn2 = st.columns([1.8, 1.8])
+        with col_btn1:
+            run_compare = st.button("Read invoice and compare", type="primary", key="inv_run", use_container_width=True)
+        with col_btn2:
+            start_blank = st.button("Start blank grid (no file)", key="inv_blank", use_container_width=True)
+
+        if start_blank:
+            blank_lines = [
+                {
+                    "line_no": "1",
+                    "description": "",
+                    "qty": 1.0,
+                    "uom": "CTN",
+                    "pcs_per_unit": 1.0,
+                    "line_amount": 0.0,
+                    "vat_rate": 16.0,
+                    "item_no": "",
+                    "confident": False,
+                }
+            ]
+            st.session_state.inv_result = {
+                "sig": sig,
+                "inv": {
+                    "supplier": "",
+                    "invoice_no": "MANUAL",
+                    "invoice_date": "",
+                    "lpo_no": "",
+                    "amounts_include_vat": False,
+                    "invoice_total_incl_vat": 0.0,
+                    "lines": blank_lines,
+                },
+            }
+
+        if run_compare:
+            if mode.startswith("No API key"):
+                if invoices:
+                    inv = parse_invoice_local(invoices, items)
+                else:
+                    inv = {
+                        "supplier": "",
+                        "invoice_no": "MANUAL",
+                        "invoice_date": "",
+                        "lpo_no": "",
+                        "amounts_include_vat": False,
+                        "invoice_total_incl_vat": 0.0,
+                        "lines": [],
+                    }
+            else:
+                if not invoices:
+                    st.error("Upload at least one invoice file to run AI extraction.")
+                    return
+                try:
+                    api_key = st.secrets["ANTHROPIC_API_KEY"]
+                except KeyError:
+                    st.error("Add ANTHROPIC_API_KEY to Streamlit secrets, or switch to 'No API key' mode.")
+                    return
+                with st.spinner("Reading the invoice... this can take a few minutes."):
+                    with tempfile.TemporaryDirectory() as tmp:
+                        inv = extract_invoice(save_uploads(invoices, tmp), items, api_key)
+
             for ln in inv["lines"]:
                 m = saved.get(key(inv["supplier"], ln))
                 if m:
@@ -343,28 +567,44 @@ def render_invoice_checker_ui():
         return
     inv = result["inv"]
 
-    st.subheader(f"{inv['supplier']} - invoice {inv['invoice_no']}")
+    st.subheader(f"{inv['supplier'] or 'Supplier'} - invoice {inv['invoice_no']}")
     st.caption("Check the matches. Correct any item, pack size, quantity or amount, then tick Checked.")
     edited = st.data_editor(
-        pd.DataFrame(inv["lines"]), key=f"inv_editor_{sig[:12]}", hide_index=True, use_container_width=True,
-        disabled=["line_no", "description", "uom"],
+        pd.DataFrame(inv["lines"]),
+        key=f"inv_editor_{sig[:12]}",
+        hide_index=True,
+        use_container_width=True,
+        num_rows="dynamic",
         column_config={
-            "line_no": "Line", "description": "Invoice item", "qty": "Qty", "uom": "Unit",
+            "line_no": "Line",
+            "description": "Invoice item",
+            "qty": "Qty",
+            "uom": "Unit",
             "pcs_per_unit": st.column_config.NumberColumn("Pcs per unit", min_value=0),
-            "line_amount": "Line amount", "vat_rate": "VAT %",
+            "line_amount": "Line amount",
+            "vat_rate": "VAT %",
             "item_no": st.column_config.SelectboxColumn("BC item", options=["", *items]),
             "confident": st.column_config.CheckboxColumn("Checked"),
-        })
+        },
+    )
     with st.expander("Receipt item list"):
-        st.dataframe(pd.DataFrame([{"BC item": c, "Description": i["desc"], "Qty": i["qty"]}
-                                   for c, i in items.items()]), hide_index=True)
+        st.dataframe(
+            pd.DataFrame([{"BC item": c, "Description": i["desc"], "Qty": i["qty"]} for c, i in items.items()]),
+            hide_index=True,
+        )
 
+    if edited.empty:
+        st.info("Add at least one invoice line in the table above to reconcile.")
+        return
     if edited[["qty", "pcs_per_unit", "line_amount", "vat_rate"]].isna().any().any():
         st.warning("Fill in the empty number cells to see the result.")
         return
     lines = edited.to_dict("records")
     for ln in lines:
-        ln["item_no"] = ln["item_no"] or ""
+        ln["item_no"] = ln.get("item_no") or ""
+        ln["line_no"] = str(ln.get("line_no") or "")
+        ln["description"] = str(ln.get("description") or "")
+        ln["uom"] = str(ln.get("uom") or "")
     current = {**inv, "lines": lines}
     rows, warnings = reconcile(current, items)
     over = sum(r["over_value"] for r in rows)
@@ -393,11 +633,26 @@ def render_invoice_checker_ui():
 
     d1, d2, d3 = st.columns(3)
     if note_bytes:
-        d1.download_button("Download credit note request", note_bytes, f"Credit_Note_Request_{name}.docx",
-                           key="inv_dl_note", use_container_width=True)
+        d1.download_button(
+            "Download credit note request",
+            note_bytes,
+            f"Credit_Note_Request_{name}.docx",
+            key="inv_dl_note",
+            use_container_width=True,
+        )
     else:
         d1.success("No credit note needed.")
-    d2.download_button("Download reconciliation", xlsx_bytes, f"Reconciliation_{name}.xlsx",
-                       key="inv_dl_xlsx", use_container_width=True)
-    d3.download_button("Download mapping.csv", mapping_csv(saved, current), "mapping.csv",
-                       key="inv_dl_map", use_container_width=True)
+    d2.download_button(
+        "Download reconciliation",
+        xlsx_bytes,
+        f"Reconciliation_{name}.xlsx",
+        key="inv_dl_xlsx",
+        use_container_width=True,
+    )
+    d3.download_button(
+        "Download mapping.csv",
+        mapping_csv(saved, current),
+        "mapping.csv",
+        key="inv_dl_map",
+        use_container_width=True,
+    )
