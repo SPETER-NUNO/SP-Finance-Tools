@@ -21,9 +21,9 @@ st.set_page_config(
 )
 
 # ---------------- IMAGE & AUTHENTICATION CONFIG ----------------
-LOGO_FILENAME = "SSP.jpg"  # Matches your uploaded SSP JPEG file
+LOGO_FILENAME = "SSP.jpg"
 
-# ---------------- CONTACT DETAILS (UPDATE BEFORE DEPLOYING) ----------------
+# ---------------- CONTACT DETAILS ----------------
 CONTACT_PHONE = "+254742279984"
 CONTACT_WHATSAPP = "254742279984"
 CONTACT_EMAIL = "simonpirato@gmail.com"
@@ -65,7 +65,6 @@ def load_css() -> None:
     css_path = APP_DIR / "style.css"
     if css_path.exists():
         st.markdown(f"<style>{css_path.read_text(encoding='utf-8')}</style>", unsafe_allow_html=True)
-    # Fix Login & Logout button contrast and label visibility
     st.markdown(
         """
         <style>
@@ -93,12 +92,8 @@ def load_css() -> None:
 load_css()
 logo_uri = get_logo_base64(LOGO_FILENAME)
 
-def make_mutable(value):
-    """Copy Streamlit's read-only secrets containers into plain mutable values.
 
-    streamlit-authenticator normalizes and updates the credentials mapping while
-    initializing, so a shallow dict() around st.secrets is not sufficient.
-    """
+def make_mutable(value):
     if isinstance(value, Mapping):
         return {str(key): make_mutable(item) for key, item in value.items()}
     if isinstance(value, list):
@@ -118,9 +113,6 @@ except Exception:
     )
     st.stop()
 
-# =====================================================================
-# AUTHENTICATION GATE (MUST LOG IN BEFORE ACCESSING ANY TOOLS)
-# =====================================================================
 authenticator = stauth.Authenticate(
     AUTH_CREDENTIALS,
     "ssp_finance_auth_cookie",
@@ -152,9 +144,6 @@ if not st.session_state.get("authentication_status"):
             st.info("Please enter your username and password to continue.")
     st.stop()
 
-# =====================================================================
-# SESSION STATE INITIALIZATION (LOGGED-IN USERS ONLY)
-# =====================================================================
 if "active_tool" not in st.session_state:
     st.session_state.active_tool = None
 if "mpesa_result" not in st.session_state:
@@ -166,7 +155,6 @@ if "voucher_result" not in st.session_state:
 if "cheque_result" not in st.session_state:
     st.session_state.cheque_result = None
 
-# Top User Bar (Avatar, Name & Logout)
 user_bar_left, user_bar_mid, user_bar_right = st.columns([4.2, 1.3, 0.8], vertical_alignment="center")
 with user_bar_mid:
     avatar_html = (
@@ -207,9 +195,6 @@ BENEFITS_CURVES_SVG = """
 </svg>
 """
 
-# =====================================================================
-# FRONT PAGE (COMPLETELY REMOVED ONCE A TOOL IS CLICKED)
-# =====================================================================
 if st.session_state.active_tool is None:
     st.markdown(
         '<div class="ssp-topbar"><div>Welcome to SSP Finance Tools</div>'
@@ -257,7 +242,6 @@ if st.session_state.active_tool is None:
             ("⚖️", "Supplier Statement Reconciler", "reconciler"),
             ("🔍", "Supplier Invoice Checker", "invoice_checker"),
         ]
-        # Three per row so that names do not overlap.
         for row_start in range(0, len(tools), 3):
             for col, (icon, label, tool_id) in zip(st.columns(3), tools[row_start:row_start + 3]):
                 with col:
@@ -307,9 +291,6 @@ if st.session_state.active_tool is None:
             unsafe_allow_html=True,
         )
 
-# =====================================================================
-# ACTIVE TOOL WORKSPACE (ONLY THIS VIEW RENDERS WHEN A TOOL IS ACTIVE)
-# =====================================================================
 else:
     st.markdown(
         '<div class="ssp-topbar"><div>SSP Finance Tools</div>'
